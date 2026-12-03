@@ -180,15 +180,18 @@ def test_prune_deletes_exactly_manifest_backed_files(tmp_path):
     assert (cache_dir / id_c).exists()  # un-manifested: kept for retry
 
 
-def test_prune_is_idempotent_and_counts_missing_files(tmp_path):
+def test_prune_counts_only_files_actually_deleted(tmp_path):
+    """A steady-state night used to report the manifest size (7255) while
+    deleting nothing."""
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     id_a = "AF1QipFAKEitem000001" + "0" * 30
+    id_b = "AF1QipFAKEitem000002" + "0" * 30
     (cache_dir / id_a).write_bytes(b"x")
-    assert prune_cache(cache_dir, {id_a}) == 1
-    # second run: the file is gone, the count is identical, no raise
-    assert prune_cache(cache_dir, {id_a}) == 1
-    assert prune_cache(tmp_path / "does-not-exist", {id_a}) == 1
+    assert prune_cache(cache_dir, {id_a, id_b}) == 1
+    # second run: nothing left to delete, no raise
+    assert prune_cache(cache_dir, {id_a, id_b}) == 0
+    assert prune_cache(tmp_path / "does-not-exist", {id_a}) == 0
 
 
 def test_videos_skipped_delta(tmp_path):
@@ -261,3 +264,88 @@ def test_real_shape_ids_are_safe():
     assert not is_safe_media_id(None)
     assert not is_safe_media_id(123)
     assert not is_safe_media_id("a\nb")
+
+
+# --- quick-261203-98p: delete-only orphan sweep -------------------------------
+
+def _sweep(cache_dir, keep_ids):
+    from pushframe.google.cache import sweep_orphans
+    return sweep_orphans(cache_dir, keep_ids)
+
+
+def _cache_with(tmp_path, *names):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    for name in names:
+        (cache / name).write_bytes(b"x")
+    return cache
+
+
+def test_sweep_deletes_unlisted_files_and_keeps_listed_ones(tmp_path):
+    listed, orphan = _item(1)["id"], _item(2)["id"]
+    cache = _cache_with(tmp_path, listed, orphan)
+    assert _sweep(cache, {listed}) == 1
+    assert [p.name for p in cache.iterdir()] == [listed]
+    assert _sweep(cache, {listed}) == 0
+
+
+def test_sweep_keeps_unsafe_names(tmp_path):
+    absent = _item(3)["id"] + ".absent"
+    names = {"notes.txt", ".tmp-x", absent}
+    cache = _cache_with(tmp_path, *names)
+    assert _sweep(cache, {_item(1)["id"]}) == 0
+    assert {p.name for p in cache.iterdir()} == names
+
+
+def test_sweep_never_follows_a_symlink_or_enters_a_directory(tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"keep")
+    cache = _cache_with(tmp_path)
+    link, subdir = cache / _item(2)["id"], cache / _item(3)["id"]
+    link.symlink_to(victim)
+    subdir.mkdir()
+    (subdir / _item(4)["id"]).write_bytes(b"x")
+    assert _sweep(cache, {_item(1)["id"]}) == 0
+    assert link.is_symlink() and victim.read_bytes() == b"keep"
+    assert (subdir / _item(4)["id"]).exists()
+
+
+def test_sweep_refuses_an_empty_keep_set(tmp_path):
+    cache = _cache_with(tmp_path, _item(1)["id"])
+    assert _sweep(cache, set()) == 0
+    assert (cache / _item(1)["id"]).exists()
+
+
+def test_sweep_of_a_missing_dir_is_a_no_op(tmp_path):
+    assert _sweep(tmp_path / "does-not-exist", {_item(1)["id"]}) == 0
+
+
+def test_sweep_refuses_a_symlinked_cache_dir(tmp_path):
+    target = _cache_with(tmp_path, _item(2)["id"])
+    link = tmp_path / "linked-cache"
+    link.symlink_to(target, target_is_directory=True)
+    assert _sweep(link, {_item(1)["id"]}) == 0
+    assert (target / _item(2)["id"]).exists()
+
+
+def test_only_sweep_orphans_enumerates_a_directory():
+    """CSE-03 narrowed: demand is never rebuilt from the cache dir — the ONE
+    enumeration on this path only deletes."""
+    import ast
+    root = Path(__file__).resolve().parent.parent / "pushframe"
+    enumerators = {"scandir", "listdir", "walk", "iterdir", "glob", "rglob"}
+
+    def enumerating_calls(node):
+        return {
+            n for n in ast.walk(node)
+            if isinstance(n, ast.Call)
+            and getattr(n.func, "attr", getattr(n.func, "id", None)) in enumerators
+        }
+
+    cache_tree = ast.parse((root / "google" / "cache.py").read_text())
+    sweep = [n for n in ast.walk(cache_tree)
+             if isinstance(n, ast.FunctionDef) and n.name == "sweep_orphans"]
+    assert len(sweep) == 1
+    allowed = enumerating_calls(sweep[0])
+    assert allowed and enumerating_calls(cache_tree) == allowed
+    assert enumerating_calls(ast.parse((root / "gsync.py").read_text())) == set()

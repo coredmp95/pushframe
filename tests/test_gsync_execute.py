@@ -943,3 +943,67 @@ def test_frame_side_failure_is_not_counted(tmp_path, capsys):
         out = capsys.readouterr().out
         assert "failure in a row" not in out
         assert "probable Google protocol change" not in out
+
+
+# --- quick-261203-98p: orphan sweep after a trusted listing -------------------
+
+def _seed_orphan(cache_dir: Path, n: int = 99) -> Path:
+    """A staged file whose id is in neither the listing nor the manifest."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / _gid(n)
+    path.write_bytes(b"stranded")
+    return path
+
+
+def _sync(tmp_path, router, aura, *, apply=True):
+    return run_google_sync("Cadre", "Fabrice", apply=apply, yes=True,
+                           session=_google_session(router), aura=aura,
+                           s3_client=_FakeS3(), sqs_client=_FakeSQS(),
+                           cache_dir=tmp_path / "cache",
+                           manifest_path=tmp_path / "manifest.json")
+
+
+def test_apply_sweeps_orphans_and_keeps_listed_unmanifested_files(tmp_path, capsys):
+    orphan = _seed_orphan(tmp_path / "cache")
+    router = _GoogleRouter(item_bodies={2: _webp(2), 3: _jpeg(3)})
+    rc = _sync(tmp_path, router, _FakeAura(_assets_for(1)))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1 item(s) SKIPPED" in out
+    assert not orphan.exists()
+    # listed but never manifested (unsupported upload): its staged file stays
+    assert [p.name for p in (tmp_path / "cache").iterdir()] == [_gid(2)]
+    assert "1 orphan file(s) removed" in out
+
+
+def test_noop_run_sweeps_orphans_and_prunes_nothing(tmp_path, capsys):
+    aura = _FakeAura(_assets_for(3))
+    assert _sync(tmp_path, _GoogleRouter(), aura) == 0
+    capsys.readouterr()
+    orphan = _seed_orphan(tmp_path / "cache")
+    assert _sync(tmp_path, _GoogleRouter(), aura) == 0
+    out = capsys.readouterr().out
+    line = ("Cache pruned: 0 file(s) removed, 1 orphan file(s) removed; "
+            "0 failed download(s) kept for retry")
+    assert line in out.splitlines()
+    assert not orphan.exists()
+    # a healthy sweep never trips the ERROR email gate
+    from pushframe import report
+    assert report.should_send("ERROR", 0, line) is False
+
+
+def test_dry_run_never_sweeps(tmp_path, capsys):
+    orphan = _seed_orphan(tmp_path / "cache")
+    rc = _sync(tmp_path, _GoogleRouter(), _FakeAura(_assets_for(1)), apply=False)
+    assert rc == 0
+    assert orphan.exists()
+    assert "orphan" not in capsys.readouterr().out
+
+
+def test_run_stopped_by_the_listing_gate_never_sweeps(tmp_path, capsys):
+    orphan = _seed_orphan(tmp_path / "cache")
+    rc = _sync(tmp_path, _GoogleRouter(metadata_count=50),
+               _FakeAura(_assets_for(1)))
+    assert rc == 1
+    assert orphan.exists()
+    assert "orphan" not in capsys.readouterr().out
