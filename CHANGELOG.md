@@ -12,6 +12,39 @@ every channel.
 `pushframe` is an unofficial community CLI for Aura Frames digital photo
 frames; it is not affiliated with Aura Frames Inc.
 
+## [Unreleased]
+
+### Fixed
+
+- A crash in a scheduled or `--report` run no longer goes unheard. Seen live
+  on 2026-10-17/18: a pydantic `ValidationError` left a log header and a
+  traceback, but no footer and no email. The run now prints
+  `<verb> failed: unexpected <Error>: …`, writes the traceback to the job log
+  and into the report email with secrets redacted (auth token, passwords,
+  SMTP password, Google share tokens and cursors, `key=` parameters), and
+  still closes with `=== run end rc=1 …`. The exit code stays non-zero (130
+  on Ctrl-C), so systemd still marks the unit failed. A report-delivery
+  failure never masks the run's result. The same footer guarantee now covers
+  scheduled `sync` and `push`.
+- `Cache pruned: N file(s) removed` counts only the files actually deleted.
+  Every steady-state night used to print the manifest size (for example 7255)
+  while deleting nothing.
+- The Google staging cache no longer keeps orphans forever. When an `--apply`
+  run with a trusted album listing reaches its end, files in that album's own
+  cache dir whose photo is no longer in the album are deleted, and the prune
+  line reports `M orphan file(s) removed`. Photos still in the album,
+  including pending or failed uploads, are kept. Dry runs and runs stopped by
+  a listing safety gate never clean.
+
+**Operator note.** A cache dir for an album that no job or manual run syncs
+anymore in single-album mode (for example an album later moved to a named
+pair, which caches under `~/.local/state/pushframe/pairs/<name>/cache/`, or
+an album re-shared under a new id) is never visited by a run, so it is never
+cleaned automatically. Remove it by hand while no pushframe run is in
+progress: `rm -r ~/.config/pushframe/google-cache/<album-id>`. This is safe
+because staged files are never reused across runs, and the next sync of that
+album downloads again what it needs.
+
 ## [5.1.40] - 2026-10-21
 
 ### Security

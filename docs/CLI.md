@@ -678,6 +678,7 @@ options:
   --ignore-budget          Escape hatch: bypass the write budget entirely for this run
   --scheduled              Timed-run bookkeeping: the job log opens with a timestamped
                            "=== run ... ===" header and closes with the rc/elapsed footer
+                           (a crashed run still closes with it, rc=1)
   --report-tag REPORT_TAG  Job identity in the log header and the log-rotation target
 ```
 
@@ -689,7 +690,9 @@ Cron-fed buffet frames: run `push ... --apply --yes --scheduled --report-tag <jo
 cron or a hand-written unit — the job log (`~/.local/state/pushframe/<job>.log` for units)
 then opens with a timestamped `=== run … ===` header, closes with `=== run end rc=<rc>
 elapsed=<s>s ===`, and rotates past 5 MiB (`PUSHFRAME_JOB_LOG_KEEP` tunes the depth), like
-every scheduled verb.
+every scheduled verb. A run that crashes prints `<verb> failed: unexpected <Error>: …` and a
+secrets-redacted traceback, then still closes with the footer (`rc=1`, or `rc=130` when
+interrupted).
 
 ```bash
 pushframe push ./buffet --frame "Living Room"
@@ -994,8 +997,11 @@ found, no pairs configured…).
 
 After an apply, the run prints `Applied: N uploaded, K hidden, R re-shown`
 (e.g. `Applied: 74 uploaded, 2 hidden, 0 re-shown` on the first live
-95-photo run), then prunes the staging cache — only manifest-backed
-progress survives. When the frame already mirrors the album, the run stops
+95-photo run), then cleans that album's staging cache: it prunes the
+manifest-backed files and removes orphan files (items no longer in the
+album), and prints `Cache pruned: N file(s) removed, M orphan file(s)
+removed; K failed download(s) kept for retry`. Only manifest-backed progress
+survives; dry runs and runs stopped by a safety gate never clean. When the frame already mirrors the album, the run stops
 right after the plan with `Nothing to do — the frame already mirrors the
 album (…)` — no confirmation, no write calls, and no `--yes` needed even
 non-interactively. Downloads follow the same rule: every album item the

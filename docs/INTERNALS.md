@@ -43,13 +43,25 @@ the account. The main building blocks:
 2. **Staging cache** — photos download once into
    `~/.config/pushframe/google-cache/<album>/` (Google-side downloads run
    concurrently, bounded pool), are uploaded with the frame's md5 convention,
-   and the cache is **pruned** once the uploads confirm.
+   and the cache is **pruned** once the uploads confirm. A named pair caches
+   under `~/.local/state/pushframe/pairs/<name>/cache/` instead.
+   The same two points (end of an `--apply` run, no-op or applied) run a
+   delete-only **orphan sweep** for files whose id is no longer in the album.
+   Its safety rules: only after the listing passed the safety gates; only the
+   run's own cache dir; one level; regular files only (no symlink is
+   followed); safe media-id names only; never with an empty listing. Listed
+   files that are not yet in the manifest (pending, failed or skipped
+   uploads) are kept. A dir that no run visits anymore is never cleaned: while
+   no pushframe run is in progress, remove it by hand
+   (`rm -r ~/.config/pushframe/google-cache/<album-id>`). That is safe because
+   staged files are never reused across runs.
 3. **Persistent manifest** — `~/.config/pushframe/google-manifest.json`
    (mode `0600`, or per-pair under `~/.config/pushframe/pairs/<name>/` for
    named pairs) maps each Google photo id to its md5. The plan is rebuilt from
    the **album listing + manifest**, never from a walk of the pruned cache —
    that is what makes disk minimisation safe: "already synced" and "removed
-   from the album" stay distinguishable.
+   from the album" stay distinguishable. The ONE enumeration of a cache dir
+   (the orphan sweep above) only deletes; nothing it sees feeds the plan.
 
 A steady-state run therefore costs two listings and transfers nothing. The
 diff is computed by md5 on both sides, so dedupe works **across accounts**: a
