@@ -20,7 +20,9 @@ md5_hash (the manifest MEANS the upload was confirmed, so the frame already
 holds the bytes); its demand entry carries a sentinel path that must never
 enter `to_upload` — if the frame disagrees, that is drift and fails loud
 (this run uploads and hides nothing); an --apply run then forgets the drifted
-manifest entries so the next run re-downloads them.
+manifest entries so the next run re-downloads them. The only directory
+enumeration on this path is the post-apply, delete-only `sweep_orphans`, which
+never contributes to demand.
 """
 from __future__ import annotations
 
@@ -406,7 +408,8 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
 
     Exit codes: 0 dry-run/aborted confirmation, 1 failure, 2 usage/ambiguity.
     """
-    from pushframe.google.cache import download_to_cache, prune_cache
+    from pushframe.google.cache import (
+        download_to_cache, prune_cache, sweep_orphans)
     from pushframe.google.manifest import GoogleManifest
     from pushframe.google.client import GoogleSession
     from pushframe.google.enumerate import (
@@ -743,7 +746,10 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
         if added or manifest.entries:
             manifest.save(manifest_path)
         pruned = prune_cache(cdir, set(manifest.entries))
-        print(f'Cache pruned: {pruned} file(s) removed; '
+        # Safe here: the SAFE-01 listing gates passed above (--apply only).
+        orphans = sweep_orphans(cdir, {item['id'] for item in listing.items})
+        print(f'Cache pruned: {pruned} file(s) removed, '
+              f'{orphans} orphan file(s) removed; '
               f'{len(staged.failed)} failed download(s) kept for retry')
         return 0
 
@@ -999,6 +1005,8 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
         print(f'{len(failures)} download(s) failed and were NOT synced '
               f'(they will retry next run)')
     pruned = prune_cache(cdir, set(manifest.entries))
-    print(f'Cache pruned: {pruned} file(s) removed; '
+    orphans = sweep_orphans(cdir, {item['id'] for item in listing.items})
+    print(f'Cache pruned: {pruned} file(s) removed, '
+          f'{orphans} orphan file(s) removed; '
           f'{len(staged.failed)} failed download(s) kept for retry')
     return 0
