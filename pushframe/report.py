@@ -23,16 +23,26 @@ environment variables override at use time.
 
 A report failure NEVER fails the run: deliver() returns an error string
 the caller prints as a warning on stderr.
+
+redact_secrets() and redacted_traceback() are the ONE formatter for crash
+text that leaves the process, whether to the job log or to an email: no
+local variables, secrets masked, and fail-closed (a placeholder, never the
+raw text, when formatting or redaction itself fails).
 """
 from __future__ import annotations
 
 import os
+import re
 import smtplib
 import socket
 import ssl
 import time
+import traceback
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import quote, quote_plus
+
+from pushframe.google.redaction import redact_tokens
 
 LEVELS = ('DEBUG', 'INFO', 'ERROR')
 
@@ -300,6 +310,93 @@ def deliver(level, *, command: str, rc: int, output: str, duration_s: float,
     except Exception as e:
         return f'email send failed: {e}'
     return None
+
+
+# --- crash text: redaction before it leaves the process ----------------------
+
+_MASK = '***REDACTED***'
+_MIN_SECRET_LEN = 4
+_SECRET_ENV_VARS = ('PUSHFRAME_PASSWORD', 'AURA_PASSWORD',
+                    'PUSHFRAME_SMTP_PASSWORD')
+
+# pydantic echoes the offending input, cut in the middle when long: a
+# fragment of a secret can lose the key name that would have identified it.
+_PYDANTIC_INPUT_RE = re.compile(r'(input_value=)(.*)(, input_type=)')
+
+_BEARER_RE = re.compile(r"""(\bBearer[ \t]+)[^\s,;'"]+""", re.IGNORECASE)
+
+# `name=value`, `"name": "value"`, `name : value`. The lookbehind at the end
+# of the name keeps exception class names (CookieVaultError: …) readable.
+# _NAME_SEP closes the (?P<name>…) group both patterns open.
+_NAME_SEP = (r"(?-i:(?<!Error)(?<!Exception)(?<!Warning))"
+             r"""["']?[ \t]*[=:][ \t]*)""")
+_QUOTED = (r"""[bru]{0,2}"(?:\\.|[^"\\\n])*\""""
+           r"""|[bru]{0,2}'(?:\\.|[^'\\\n])*'""")
+
+# Cookie / Authorization values carry spaces and several pairs: unquoted, the
+# whole rest of the line goes.
+_HEADER_SECRET_RE = re.compile(
+    r"(?P<name>(?<![\w-])[\w-]*?(?:authorization|cookie)[\w-]*" + _NAME_SEP
+    + r"(?:" + _QUOTED + r"|[^\n]+)",
+    re.IGNORECASE)
+
+# Every other secret-looking name. A container value takes the rest of the
+# line with it.
+_NAMED_SECRET_RE = re.compile(
+    r"(?P<name>(?<![\w-])"
+    r"(?:[\w-]*?(?:password|passwd|token|secret)[\w-]*|[\w-]*key(?![\w-]))"
+    + _NAME_SEP
+    + r"(?:" + _QUOTED + r"""|[\[{(][^\n]*|[^\s,;&)}\]'"]+)""",
+    re.IGNORECASE)
+
+
+def _known_secret_values() -> list[str]:
+    """Every secret value this process can currently name, longest first, in
+    its plain, repr-escaped and URL-encoded spellings. A source that cannot
+    be read (corrupt config included) is skipped."""
+    from pushframe import config_store
+    raw = [os.getenv(name) for name in _SECRET_ENV_VARS]
+    for read in (lambda: config_store.load().get('auth_token'),
+                 lambda: config_store.load()['report'].get('smtp_password')):
+        try:
+            raw.append(read())
+        except Exception:
+            continue
+    values = set()
+    for secret in raw:
+        if isinstance(secret, str) and len(secret) >= _MIN_SECRET_LEN:
+            values.update((secret, repr(secret)[1:-1],
+                           quote(secret, safe=''), quote_plus(secret)))
+    return sorted(values, key=len, reverse=True)
+
+
+def _mask_pydantic_input(match: re.Match) -> str:
+    value = match.group(2)
+    if value.startswith(('{', '[', '(')) or '...' in value:
+        value = _MASK
+    return match.group(1) + value + match.group(3)
+
+
+def redact_secrets(text: str) -> str:
+    """Mask, in order: known secret values, truncated or container pydantic
+    inputs, secret-named key/value pairs (and Bearer words), then Google
+    capability tokens and cursors."""
+    for secret in _known_secret_values():
+        text = text.replace(secret, _MASK)
+    text = _PYDANTIC_INPUT_RE.sub(_mask_pydantic_input, text)
+    text = _BEARER_RE.sub(lambda m: m.group(1) + _MASK, text)
+    for pattern in (_HEADER_SECRET_RE, _NAMED_SECRET_RE):
+        text = pattern.sub(lambda m: m.group('name') + _MASK, text)
+    return redact_tokens(text)
+
+
+def redacted_traceback(exc: BaseException) -> str:
+    """The traceback of `exc` (causes and contexts included, no locals) with
+    secrets masked. Never raises and never returns unredacted text."""
+    try:
+        return redact_secrets(''.join(traceback.format_exception(exc)))
+    except Exception:
+        return '(traceback unavailable: redaction failed)'
 
 
 # --- `pushframe schedule report` configurator -------------------------------

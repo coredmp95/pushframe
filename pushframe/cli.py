@@ -2423,9 +2423,128 @@ def _scheduled_run_header(report_tag: str | None) -> None:
 
 
 def _scheduled_run_footer(rc: int, elapsed_s: float) -> None:
-    """Closes the run's log block. An exit by exception has no footer — the
-    traceback and systemd's Failed line carry that story."""
+    """Closes the run's log block. Every scheduled exit closes it: a crash
+    prints a summary line and a redacted traceback, then this footer with
+    rc 1 (130 when interrupted)."""
     print(f'=== run end rc={rc} elapsed={round(elapsed_s)}s ===')
+
+
+_CRASH_DETAIL_MAX = 160
+
+
+def _safe_redact(value) -> str:
+    """str(value) with secrets masked; a fixed placeholder when either step
+    fails — never the raw text."""
+    from pushframe import report as report_mod
+    try:
+        return report_mod.redact_secrets(str(value))
+    except Exception:
+        return '(message unavailable: redaction failed)'
+
+
+def _crash_summary(verb: str, exc: Exception) -> str:
+    """One line (it also becomes the email subject): redact FIRST, then take
+    the first non-empty line and truncate."""
+    lines = (line.strip() for line in _safe_redact(exc).splitlines())
+    first = next((line for line in lines if line), '')
+    detail = f': {first[:_CRASH_DETAIL_MAX]}' if first else ''
+    return (f'{verb} failed: unexpected {type(exc).__name__}{detail} '
+            f'(a pushframe bug — redacted traceback below)')
+
+
+def _bookkept_run(verb: str, run, *, scheduled: bool, report_tag: str | None,
+                  report_level: str | None = None,
+                  report_to: str | None = None,
+                  command: str | None = None) -> int:
+    """The ONE header, run, report, footer and rotation sequence of the verbs
+    that can run unattended. `run` is a zero-argument callable returning the
+    exit code.
+
+    Neither scheduled nor reported: `run()` bare, so an interactive run keeps
+    the plain Python behaviour. Otherwise every way out is accounted for: an
+    Exception becomes rc 1 with a redacted traceback (NOT re-raised, so the
+    interpreter never prints an unredacted second one), Ctrl-C becomes rc 130,
+    and a SystemExit is re-raised unchanged after the bookkeeping. Neither a
+    report-delivery failure nor a rotation error changes the outcome."""
+    if not scheduled and not report_level:
+        return run()
+    import contextlib
+    import io
+    import time
+    from pushframe import report as report_mod
+
+    t0 = time.monotonic()
+    started = time.time()
+    if scheduled:
+        _scheduled_run_header(report_tag)
+    buf = io.StringIO()
+    rc = 1
+    summary = crash_text = ''
+    system_exit = None
+    try:
+        try:
+            if report_level:
+                # --report mirrors stdout (the operator keeps the live
+                # output) and emails the captured run per the level.
+                with contextlib.redirect_stdout(_Tee(sys.stdout, buf)):
+                    rc = run()
+            else:
+                rc = run()
+        except Exception as exc:
+            rc = 1
+            summary = _crash_summary(verb, exc)
+            crash_text = report_mod.redacted_traceback(exc)
+        except KeyboardInterrupt:
+            rc = 130
+            summary = (f'{verb} failed: interrupted (KeyboardInterrupt) — '
+                       f'the run stopped before its end')
+        except SystemExit as exc:
+            system_exit = exc
+            if exc.code is None:
+                rc = 0
+            else:
+                rc = exc.code if isinstance(exc.code, int) else 1
+        # systemd appends stdout AND stderr to the same <job>.log: flush each
+        # before writing to the other, so the block reads in order.
+        if summary:
+            print(summary, flush=True)
+        if crash_text:
+            print(crash_text.rstrip(), file=sys.stderr, flush=True)
+    finally:
+        try:
+            if report_level:
+                output = buf.getvalue()
+                shown_command = command
+                if summary:
+                    output += f'\n{summary}\n'
+                    shown_command = _safe_redact(command)
+                if crash_text:
+                    output += (f'--- traceback (secrets redacted) ---\n'
+                               f'{crash_text}')
+                sys.stdout.flush()
+                try:
+                    _deliver_report(report_level, report_to, report_tag,
+                                    command=shown_command, rc=rc,
+                                    output=output, started_ts=started,
+                                    duration_s=time.time() - started)
+                except Exception as exc:
+                    print(f'report: not sent — {_safe_redact(exc)}',
+                          file=sys.stderr, flush=True)
+        finally:
+            # Inner finally: a second Ctrl-C during delivery still closes the
+            # block. Identity (header), end (rc + elapsed), then size bound.
+            if scheduled:
+                sys.stderr.flush()
+                _scheduled_run_footer(rc, time.monotonic() - t0)
+                sys.stdout.flush()
+                try:
+                    _rotate_job_log_if_large(report_tag)
+                except Exception as exc:
+                    print(f'job log rotation skipped: {_safe_redact(exc)}',
+                          file=sys.stderr, flush=True)
+    if system_exit is not None:
+        raise system_exit
+    return rc
 
 
 JOB_LOG_KEEP_GENERATIONS = 28
@@ -2622,33 +2741,9 @@ def _main(argv=None) -> int:
                   else '--all' if args.all_pairs
                   else f'{args.album!r} --frame {args.frame!r}')
         command = f'google-sync {target}'
-        import time as _time
-        if args.scheduled:
-            _scheduled_run_header(args.report_tag)
-        _t0 = _time.monotonic()
-        if args.report:
-            # --report mirrors stdout (the operator keeps the live output)
-            # and emails the captured run per the level's contract.
-            import contextlib
-            import io as _io
-            started = _time.time()
-            buf = _io.StringIO()
-            with contextlib.redirect_stdout(_Tee(sys.stdout, buf)):
-                rc = _under_account_lock(
-                    args.apply, 'google-sync', args.report_tag,
-                    lambda: run_google_sync(args.album, args.frame or '--all',
-                                            apply=args.apply, yes=args.yes,
-                                            debug=args.debug,
-                                            batch_size=args.batch_size,
-                                            pair=args.pair,
-                                            run_all=args.all_pairs,
-                                            scheduled=args.scheduled))
-            _deliver_report(args.report, args.report_to, args.report_tag,
-                            command=command, rc=rc, output=buf.getvalue(),
-                            started_ts=started,
-                            duration_s=_time.time() - started)
-        else:
-            rc = _under_account_lock(
+        return _bookkept_run(
+            'google-sync',
+            lambda: _under_account_lock(
                 args.apply, 'google-sync', args.report_tag,
                 lambda: run_google_sync(args.album, args.frame or '--all',
                                         apply=args.apply, yes=args.yes,
@@ -2656,56 +2751,36 @@ def _main(argv=None) -> int:
                                         batch_size=args.batch_size,
                                         pair=args.pair,
                                         run_all=args.all_pairs,
-                                        scheduled=args.scheduled))
-        if args.scheduled:
-            # The job log carries the run's own bookkeeping — identity
-            # (header above), end (rc + elapsed), then the size bound.
-            _scheduled_run_footer(rc, _time.monotonic() - _t0)
-            _rotate_job_log_if_large(args.report_tag)
-        return rc
+                                        scheduled=args.scheduled)),
+            scheduled=args.scheduled, report_tag=args.report_tag,
+            report_level=args.report, report_to=args.report_to,
+            command=command)
     if args.command == 'inspect':
         return run_inspect(args.frame, debug=args.debug)
     if args.command == 'sync':
         removal_mode = 'hard_delete' if args.hard_delete else ('delete' if args.delete else 'hide')
-        import time as _time
-        if args.scheduled:
-            _scheduled_run_header(args.report_tag)
-        _t0 = _time.monotonic()
-        rc = _under_account_lock(
-            args.apply, 'sync', args.report_tag,
-            lambda: run_sync(args.dir, args.frame, apply=args.apply,
-                             yes=args.yes, debug=args.debug,
-                             removal_mode=removal_mode))
-        if args.scheduled:
-            # Same bookkeeping contract as scheduled google-sync: the job
-            # log carries the run's identity (header above), end (rc +
-            # elapsed), then the size bound — <job>.log alone answers which
-            # night synced what.
-            _scheduled_run_footer(rc, _time.monotonic() - _t0)
-            _rotate_job_log_if_large(args.report_tag)
-        return rc
+        return _bookkept_run(
+            'sync',
+            lambda: _under_account_lock(
+                args.apply, 'sync', args.report_tag,
+                lambda: run_sync(args.dir, args.frame, apply=args.apply,
+                                 yes=args.yes, debug=args.debug,
+                                 removal_mode=removal_mode)),
+            scheduled=args.scheduled, report_tag=args.report_tag)
     if args.command == 'push':
-        import time as _time
-        if args.scheduled:
-            _scheduled_run_header(args.report_tag)
-        _t0 = _time.monotonic()
-        rc = _under_account_lock(
-            args.apply, 'push', args.report_tag,
-            lambda: run_sync(
-                args.dir, args.frame, apply=args.apply, yes=args.yes,
-                debug=args.debug, no_delete=True, limit=args.limit,
-                batch_size=args.batch_size, chunk_delay=args.chunk_delay,
-                verb='push', max_wait=args.max_wait, no_wait=args.no_wait,
-                country=args.country, ignore_budget=args.ignore_budget,
-            ))
-        if args.scheduled:
-            # Same bookkeeping contract as scheduled google-sync/sync: the
-            # job log carries the run's identity (header above), end (rc +
-            # elapsed), then the size bound. push is purely additive, so
-            # there is no mass-hide guard to check — bookkeeping only.
-            _scheduled_run_footer(rc, _time.monotonic() - _t0)
-            _rotate_job_log_if_large(args.report_tag)
-        return rc
+        # push is purely additive: no mass-hide guard, bookkeeping only.
+        return _bookkept_run(
+            'push',
+            lambda: _under_account_lock(
+                args.apply, 'push', args.report_tag,
+                lambda: run_sync(
+                    args.dir, args.frame, apply=args.apply, yes=args.yes,
+                    debug=args.debug, no_delete=True, limit=args.limit,
+                    batch_size=args.batch_size, chunk_delay=args.chunk_delay,
+                    verb='push', max_wait=args.max_wait, no_wait=args.no_wait,
+                    country=args.country, ignore_budget=args.ignore_budget,
+                )),
+            scheduled=args.scheduled, report_tag=args.report_tag)
     if args.command == 'reconcile':
         return _under_account_lock(
             args.remove, 'reconcile', None,
