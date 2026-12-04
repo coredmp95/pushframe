@@ -14,6 +14,8 @@ frames; it is not affiliated with Aura Frames Inc.
 
 ## [Unreleased]
 
+## [5.1.41] - 2026-12-04
+
 ### Fixed
 
 - A crash in a scheduled or `--report` run no longer goes unheard. Seen live
