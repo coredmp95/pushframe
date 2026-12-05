@@ -250,6 +250,15 @@ def _assets_for(n: int, *, hidden: bool = False):
 
 # --- tests -----------------------------------------------------------------
 
+def test_jpeg_helper_bytes_are_distinct_per_n():
+    """Distinct photos need distinct md5s: identical bytes would alias two
+    photos in the content-hash diff."""
+    import io
+    from PIL import Image
+    assert len({get_md5(_jpeg(n)) for n in range(300)}) == 300
+    assert len({get_md5(_photo(n)) for n in range(1, 13)}) == 12
+    assert Image.open(io.BytesIO(_jpeg(7))).format == 'JPEG'
+
 def test_tokenless_full_page_twice_fails_loud_before_any_frame_contact(
         tmp_path, capsys, monkeypatch):
     """2026-10-13 incident shape (b) end to end: a FULL tokenless page that
