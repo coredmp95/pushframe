@@ -117,3 +117,30 @@ def test_load_rejects_bool_size_bytes(tmp_path):
     path.write_text(json.dumps({"FAKEID001": _entry(size_bytes=True)}))
     with pytest.raises(ManifestError, match="size_bytes must be an int"):
         GoogleManifest.load(path)
+
+
+# --- quick-261205-90i: the manifest scopes google-sync removals --------------
+
+def test_tracked_md5s_returns_only_the_given_album_token():
+    m = GoogleManifest()
+    m.add("FAKEID001", md5_hash="aQ==", size_bytes=1, album_share_token="TOKEN-A")
+    m.add("FAKEID002", md5_hash="bQ==", size_bytes=2, album_share_token="TOKEN-B")
+    m.add("FAKEID003", md5_hash="cQ==", size_bytes=3, album_share_token="TOKEN-A")
+    # one md5 under two ids collapses in the set
+    m.add("FAKEID004", md5_hash="aQ==", size_bytes=1, album_share_token="TOKEN-A")
+    before = {k: dict(v) for k, v in m.entries.items()}
+    assert m.tracked_md5s("TOKEN-A") == {"aQ==", "cQ=="}
+    assert m.tracked_md5s("TOKEN-B") == {"bQ=="}
+    assert m.tracked_md5s("TOKEN-C") == set()
+    assert m.entries == before
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_tracked_md5s_falsy_token_tracks_nothing(token):
+    m = GoogleManifest()
+    m.add("FAKEID001", md5_hash="aQ==", size_bytes=1, album_share_token="TOKEN-A")
+    assert m.tracked_md5s(token) == set()
+
+
+def test_tracked_md5s_empty_manifest_tracks_nothing():
+    assert GoogleManifest().tracked_md5s("TOKEN-A") == set()

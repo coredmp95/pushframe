@@ -111,7 +111,8 @@ def test_removed_item_hides_not_deletes(tmp_path):
     frame_assets = [_asset(f"frame-{n}", get_md5(f"photo-{n}".encode()))
                     for n in (1, 2, 3)]
     plan, _, _ = run_google_sync_plan(
-        listing, manifest, CacheOutcome(), tmp_path / "cache", frame_assets)
+        listing, manifest, CacheOutcome(), tmp_path / "cache", frame_assets,
+        album_share_token=ALBUM)
     assert [a.id for a in plan.to_delete] == ["frame-3"]
     assert plan.unchanged == 2
 
@@ -435,3 +436,98 @@ def test_pure_half_never_touches_wire_state(tmp_path, monkeypatch):
         CacheOutcome(), tmp_path / "cache",
         [_asset(f"frame-{n}", get_md5(f"photo-{n}".encode())) for n in (1, 2)])
     assert plan.unchanged == 2
+
+
+# --- quick-261205-90i: removal scoped to the album's tracked photos ----------
+
+OTHER_ALBUM = "AF1QipFAKEalbum" + "0" * 30 + "2"
+
+
+def _md5_n(n: int) -> str:
+    return get_md5(f"photo-{n}".encode())
+
+
+def _mixed_fixture(cache_dir: Path):
+    """Listing 1, 3, 4. Frame: 1 unchanged, 2 tracked + removed from the
+    album, 3 hidden but wanted (re-show), one visible and one hidden photo
+    pushframe never tracked; item 4 is a new upload."""
+    listing = _listing([_item(1), _item(3), _item(4)])
+    manifest = _manifest_for(1, 2, 3)
+    frame_assets = [
+        _asset("frame-1", _md5_n(1)),
+        _asset("frame-2", _md5_n(2)),
+        _asset("frame-3", _md5_n(3), selected=False),
+        _asset("phone-visible", get_md5(b"phone-visible")),
+        _asset("phone-hidden", get_md5(b"phone-hidden"), selected=False),
+    ]
+    return listing, manifest, _staged(4, cache_dir), frame_assets
+
+
+def _plan_for(tmp_path, listing, manifest, staged, frame_assets, **kw):
+    plan, _, _ = run_google_sync_plan(
+        listing, manifest, staged, tmp_path, frame_assets, **kw)
+    return plan
+
+
+def test_default_scope_differs_from_strict_only_in_removals(tmp_path):
+    fixture = _mixed_fixture(tmp_path)
+    default = _plan_for(tmp_path, *fixture, album_share_token=ALBUM)
+    strict = _plan_for(tmp_path, *fixture, album_share_token=ALBUM,
+                       strict_mirror=True)
+    assert default.to_upload == strict.to_upload
+    assert len(default.to_upload) == 1
+    assert [a.id for a in default.to_reshow] == [a.id for a in strict.to_reshow]
+    assert [a.id for a in default.to_reshow] == ["frame-3"]
+    assert default.unchanged == strict.unchanged == 1
+    assert default.already_hidden == strict.already_hidden == 1
+    assert [a.id for a in default.to_delete] == ["frame-2"]
+    assert [a.id for a in strict.to_delete] == ["frame-2", "phone-visible"]
+    assert {a.id for a in default.to_delete} <= {a.id for a in strict.to_delete}
+    assert (len(default.to_delete) + len(default.untracked_visible)
+            == len(strict.to_delete))
+    assert [a.id for a in default.untracked_visible] == ["phone-visible"]
+    assert strict.untracked_visible == []
+
+
+@pytest.mark.parametrize("manifest,token", [
+    (None, ALBUM),
+    (GoogleManifest(), ALBUM),
+    (_manifest_for(1, 2), None),
+    (_manifest_for(1, 2), OTHER_ALBUM),
+], ids=["no-manifest", "empty-manifest", "no-token", "other-token"])
+def test_nothing_tracked_hides_nothing(tmp_path, manifest, token):
+    listing = _listing([_item(1)])
+    frame_assets = [_asset("frame-1", _md5_n(1)),
+                    _asset("frame-2", _md5_n(2)),
+                    _asset("phone", get_md5(b"phone-photo"))]
+    plan = _plan_for(tmp_path, listing, manifest, _staged(1, tmp_path),
+                     frame_assets, album_share_token=token)
+    assert plan.to_delete == []
+    assert [a.id for a in plan.untracked_visible] == ["frame-2", "phone"]
+
+
+def _left_visible_plan(n: int):
+    plan = compute_plan({}, [])
+    plan.untracked_visible = [_asset(f"phone-{i}", get_md5(f"p{i}".encode()))
+                              for i in range(n)]
+    return plan
+
+
+def test_format_plan_report_counts_left_visible_without_ids():
+    from pushframe import report as report_mod
+    text = format_plan_report(_left_visible_plan(2), [], None, detail_ids=True)
+    lines = [ln for ln in text.splitlines() if ln.startswith("Left visible:")]
+    assert len(lines) == 1
+    assert lines[0].startswith("Left visible: 2 photo(s)")
+    assert "--strict-mirror" in lines[0]
+    assert "phone-0" not in text and "phone-1" not in text
+    assert not [m for m in report_mod._PROBLEM_MARKERS if m in text]
+    assert report_mod.should_send("ERROR", 0, text) is False
+
+
+def test_format_plan_report_has_no_left_visible_line_without_such_photos():
+    strict = compute_plan({}, [])
+    assert "Left visible" not in format_plan_report(strict, [], None)
+    bare = SimpleNamespace(to_upload=[], to_reshow=[], to_delete=[],
+                           unchanged=0, already_hidden=0)
+    assert "Left visible" not in format_plan_report(bare, [], None)

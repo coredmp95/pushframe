@@ -562,12 +562,13 @@ def test_apply_wires_budget_wait_into_the_progress_bar(tmp_path, capsys):
 
 
 def test_safe02_threshold_gate_aborts_on_non_yes(tmp_path, capsys):
-    """Frame holds 10 photos but the album wants only item 1 → 9 hides, far
-    over the 20% threshold. The gate must echo BOTH counts and execute
-    nothing on the non-y answer."""
+    """Strict mirror: frame holds 10 photos but the album wants only item 1 →
+    9 hides, far over the 20% threshold. The gate must echo BOTH counts and
+    execute nothing on the non-y answer."""
     router = _GoogleRouter(listing_ns=(1,))
     aura = _FakeAura(_assets_for(10))
     rc = run_google_sync("Cadre", "Fabrice", apply=True, yes=False,
+                         strict_mirror=True,
                          is_interactive=True, input_fn=lambda *_: "n",
                          session=_google_session(router),
                          aura=aura, s3_client=_FakeS3(), sqs_client=_FakeSQS(),
@@ -1007,3 +1008,82 @@ def test_run_stopped_by_the_listing_gate_never_sweeps(tmp_path, capsys):
     assert rc == 1
     assert orphan.exists()
     assert "orphan" not in capsys.readouterr().out
+
+
+# --- quick-261205-90i: removal scoped to the album's tracked photos ----------
+
+def _seed_manifest(mpath, ns, token=ALBUM_ID):
+    from pushframe.google.manifest import GoogleManifest
+    m = GoogleManifest()
+    for n in ns:
+        m.add(_gid(n), md5_hash=get_md5(_jpeg(n)), size_bytes=len(_jpeg(n)),
+              album_share_token=token)
+    m.save(mpath)
+
+
+def _phone_asset(id_: str, *, selected: bool = True):
+    from pushframe.models.asset import Asset
+    return Asset.model_construct(id=id_, md5_hash=get_md5(id_.encode()),
+                                 taken_at="2024-03-11T12:00:00.000Z",
+                                 selected=selected)
+
+
+def _hidden_ids(aura):
+    return [item.id for call in aura.exclude_calls for item in call]
+
+
+def _tracked_and_phone_run(tmp_path, aura, **kw):
+    """Items 1..5 in the album, item 6 synced earlier and since removed."""
+    return run_google_sync(
+        "Cadre", "Fabrice", threshold=1.0,
+        session=_google_session(_GoogleRouter(listing_ns=(1, 2, 3, 4, 5),
+                                              metadata_count=5)),
+        aura=aura, s3_client=_FakeS3(), sqs_client=_FakeSQS(),
+        cache_dir=tmp_path / "cache",
+        manifest_path=tmp_path / "manifest.json", **kw)
+
+
+def test_removed_album_photo_is_hidden_and_phone_photo_left_visible(
+        tmp_path, capsys):
+    _seed_manifest(tmp_path / "manifest.json", range(1, 7))
+    aura = _FakeAura(_assets_for(6) + [_phone_asset("phone-9")])
+
+    assert _tracked_and_phone_run(tmp_path, aura) == 0
+    out = capsys.readouterr().out
+    assert "1 to hide" in out
+    assert "Left visible: 1 photo(s)" in out
+    assert aura.exclude_calls == []
+
+    assert _tracked_and_phone_run(tmp_path, aura, apply=True, yes=True) == 0
+    out = capsys.readouterr().out
+    assert "Applied: 0 uploaded, 1 hidden, 0 re-shown" in out
+    assert _hidden_ids(aura) == ["frame-6"]
+    written = [i for call in aura.select_calls + aura.batch_calls for i in call]
+    assert written == []
+
+
+def test_strict_mirror_hides_the_phone_photo_too(tmp_path, capsys):
+    _seed_manifest(tmp_path / "manifest.json", range(1, 7))
+    aura = _FakeAura(_assets_for(6) + [_phone_asset("phone-9")])
+    assert _tracked_and_phone_run(tmp_path, aura, strict_mirror=True) == 0
+    out = capsys.readouterr().out
+    assert "2 to hide" in out
+    assert "Left visible" not in out
+
+
+@pytest.mark.parametrize("extra,expected", [(["--strict-mirror"], True),
+                                            ([], False)])
+def test_cli_strict_mirror_flag_reaches_run_google_sync(
+        tmp_path, monkeypatch, extra, expected):
+    from pushframe.cli import main
+    from pushframe.utils import settings
+    monkeypatch.setattr(settings, "CONFIG_PATH", tmp_path / "config.json")
+    seen = {}
+
+    def fake_run(album_target, frame_arg, **kw):
+        seen.update(kw)
+        return 0
+
+    monkeypatch.setattr("pushframe.gsync.run_google_sync", fake_run)
+    assert main(["google-sync", "Cadre", "--frame", "Fabrice", *extra]) == 0
+    assert seen["strict_mirror"] is expected
