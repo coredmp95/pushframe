@@ -773,3 +773,66 @@ def test_rotate_refuses_unsafe_tag(unit_dir):
     assert _rotate_job_log_if_large('../x', limit_bytes=1) is False
     assert victim.read_text() == 'z' * 50
     assert not (victim.parent / 'x.log.1').exists()
+
+
+# --- quick-261205-90i: strict mirror for timers ------------------------------
+
+def test_exec_start_strict_mirror_follows_scheduled(unit_dir, cfg_path,
+                                                    fake_cmd):
+    from pushframe.cli import build_parser, _describe_exec_start
+    from pushframe.schedule import _exec_start_for, exec_start_argv
+    _pair('p', album='Cadre', frame='Salon')
+    plain = exec_start_argv(_exec_start_for(pair='p', job='n'))
+    assert '--strict-mirror' not in plain
+    raw = _exec_start_for(pair='p', job='n', strict_mirror=True)
+    argv = exec_start_argv(raw)
+    at = plain.index('--scheduled') + 1
+    assert argv == plain[:at] + ['--strict-mirror'] + plain[at:]
+    # the google-sync parser accepts what the unit carries
+    assert build_parser().parse_args(argv[1:]).strict_mirror is True
+    assert _describe_exec_start(f'ExecStart={raw}') == (
+        'mirror album "Cadre" → frame "Salon"')
+
+
+def test_parse_schedule_add_strict_mirror_is_a_bool_flag(capsys):
+    from pushframe.cli import _parse_schedule_add
+    base = ['add', 'nightly', '--pair', 'p']
+    rc, add = _parse_schedule_add(base + ['--every', '1d', '--strict-mirror'])
+    assert rc == 0 and add['strict_mirror'] is True
+    rc, add = _parse_schedule_add(base + ['--strict-mirror', '--every', '1d'])
+    assert rc == 0 and add['strict_mirror'] is True and add['every'] == '1d'
+    rc, add = _parse_schedule_add(base + ['--every', '1d'])
+    assert rc == 0 and add['strict_mirror'] is False
+    capsys.readouterr()
+    rc, add = _parse_schedule_add(base + ['--strict-mirror', 'yes'])
+    assert rc == 2 and add is None
+    assert '[--strict-mirror]' in capsys.readouterr().out
+
+
+def test_schedule_add_strict_mirror_installs_the_flag(
+        unit_dir, cfg_path, fake_cmd, monkeypatch, capsys):
+    from pushframe.cli import main
+    from pushframe.schedule import exec_start_argv
+    _arm(monkeypatch)
+    _pair('p', album='Cadre', frame='Salon')
+    assert main(['schedule', 'add', 'nightly', '--pair', 'p', '--every', '1d',
+                 '--strict-mirror']) == 0
+    unit = (unit_dir / 'pushframe-nightly.service').read_text()
+    line = next(ln for ln in unit.splitlines() if ln.startswith('ExecStart='))
+    assert '--strict-mirror' in exec_start_argv(line.removeprefix('ExecStart='))
+    # re-adding the same job without the flag rewrites the unit
+    assert main(['schedule', 'add', 'nightly', '--pair', 'p',
+                 '--every', '1d']) == 0
+    assert '--strict-mirror' not in (
+        unit_dir / 'pushframe-nightly.service').read_text()
+
+
+def test_schedule_add_refuses_strict_mirror_with_sync_dir(
+        unit_dir, cfg_path, fake_cmd, monkeypatch, capsys):
+    sch, calls = _arm(monkeypatch)
+    assert sch.schedule_add('n', sync_dir='/srv/photos', frame='F',
+                            every='1d', strict_mirror=True) == 1
+    out = capsys.readouterr().out
+    assert out.startswith('schedule: --strict-mirror is for google-sync jobs')
+    assert list(unit_dir.glob('pushframe-*')) == []
+    assert calls == []
