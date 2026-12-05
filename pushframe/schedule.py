@@ -177,7 +177,8 @@ def _exec_start_for(pair: str | None = None, album: str | None = None,
                    frame: str | None = None, sync_dir: str | None = None,
                    batch_size: int | None = None, job: str | None = None,
                    report: str | None = None,
-                   report_to: str | None = None) -> str:
+                   report_to: str | None = None,
+                   strict_mirror: bool = False) -> str:
     """Non-interactive ExecStart from STORED config only (TMR-03)."""
     from pushframe import config_store
     command = _pushframe_command()
@@ -210,6 +211,8 @@ def _exec_start_for(pair: str | None = None, album: str | None = None,
         parts += [lit('google-sync'), val(album, 'album'), lit('--frame'),
                   val(frame, 'frame'),
                   lit('--apply'), lit('--yes'), lit('--scheduled')]
+        if strict_mirror:
+            parts.append(lit('--strict-mirror'))
         if spec.get('batch_size') or batch_size:
             parts += [lit('--batch-size'),
                       _systemd_arg(spec.get('batch_size') or batch_size,
@@ -231,10 +234,15 @@ def schedule_add(job: str, *, pair: str | None = None,
                  at: str | None = None,
                  batch_size: int | None = None,
                  report: str | None = None,
-                 report_to: str | None = None) -> int:
+                 report_to: str | None = None,
+                 strict_mirror: bool = False) -> int:
     problem = safe_name_problem(job, what='job name')
     if problem:
         print(f'schedule: {problem}')
+        return 1
+    if strict_mirror and sync_dir:
+        print('schedule: --strict-mirror is for google-sync jobs \u2014 a '
+              '--sync-dir job already mirrors its directory exactly')
         return 1
     report_level = None
     if report is not None:
@@ -272,7 +280,8 @@ def schedule_add(job: str, *, pair: str | None = None,
         exec_start = _exec_start_for(pair=pair, album=album, frame=frame,
                                      sync_dir=sync_dir, batch_size=batch_size,
                                      job=job, report=report_level,
-                                     report_to=report_to)
+                                     report_to=report_to,
+                                     strict_mirror=strict_mirror)
         service = render_service(job, exec_start)
     except (Exception,) as e:
         print(f'schedule: {e}')

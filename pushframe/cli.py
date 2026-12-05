@@ -277,6 +277,8 @@ def build_parser() -> argparse.ArgumentParser:
             '                  ones). No pair yet? --album/--frame works inline.\n'
             '  --album A --frame F       same google-sync run, without a named pair.\n'
             '  --sync-dir DIR --frame F  run the local-directory `sync` instead.\n'
+            '  --strict-mirror           google-sync jobs only: exact mirror that\n'
+            '                  also hides frame photos not sent from the album.\n'
             '  --at "OnCalendar"         explicit systemd calendar (e.g.\n'
             '                  "Mon *-*-* 02:00") instead of --every Nmin|Nh|Nd.\n'
             '\n'
@@ -2261,10 +2263,11 @@ def main(argv=None) -> int:
 
 _SCHEDULE_ADD_FLAGS = ('--pair', '--album', '--frame', '--sync-dir',
                        '--every', '--at', '--batch-size', '--report',
-                       '--report-to')
+                       '--report-to', '--strict-mirror')
 
 _SCHEDULE_ADD_USAGE = ('usage: pushframe schedule add <job> --pair NAME '
-                       '--every Nmin|Nh|Nd [--report DEBUG|INFO|ERROR]')
+                       '--every Nmin|Nh|Nd [--report DEBUG|INFO|ERROR] '
+                       '[--strict-mirror]')
 
 
 def _parse_flag_value_tail(
@@ -2352,7 +2355,8 @@ def _parse_schedule_add(sub: list[str]) -> tuple[int, dict | None]:
         usage=_SCHEDULE_ADD_USAGE, next_cmd='pushframe schedule --help',
         next_note='for the full map (what gets scheduled, email reports, '
                   'examples)',
-        name_label='job', int_flags=('--batch-size',))
+        name_label='job', int_flags=('--batch-size',),
+        bool_flags=('--strict-mirror',))
     if rc != 0:
         return rc, None
     return 0, {'job': job, 'pair': opts.get('--pair'),
@@ -2361,7 +2365,8 @@ def _parse_schedule_add(sub: list[str]) -> tuple[int, dict | None]:
                'every': opts.get('--every'), 'at': opts.get('--at'),
                'batch_size': opts.get('--batch-size'),
                'report': opts.get('--report'),
-               'report_to': opts.get('--report-to')}
+               'report_to': opts.get('--report-to'),
+               'strict_mirror': bool(opts.get('--strict-mirror'))}
 
 
 _PAIR_ADD_USAGE = ('usage: pushframe config pair add <name> --album ALBUM '
