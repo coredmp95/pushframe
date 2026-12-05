@@ -5,6 +5,11 @@ MEANS "this photo lives on the frame" (its md5_hash was confirmed uploaded).
 The mirror plan is rebuilt from the album listing plus THIS file — never from
 a directory walk of the (pruned) cache (CSE-02/CSE-03).
 
+The manifest also scopes google-sync removals: by default a frame photo is
+hidden only when its md5_hash is recorded under the current album's share
+token, i.e. pushframe tracks it from that album. Photos sent to the frame by
+other means (the Aura phone app) have no such entry and stay visible.
+
 Privacy posture: ids, hashes and sizes only — no cookie material, no
 capability URLs. The cookie vault's structural denylist is therefore not
 implicated by this module, but the vault's FILE discipline is mirrored:
@@ -86,6 +91,14 @@ class GoogleManifest:
 
     def entry_for(self, google_media_id: str) -> dict | None:
         return self.entries.get(google_media_id)
+
+    def tracked_md5s(self, album_share_token: str | None) -> set[str]:
+        """The md5_hashes recorded under this album share token. A falsy token
+        tracks nothing. Pure: no mutation, no I/O."""
+        if not album_share_token:
+            return set()
+        return {e["md5_hash"] for e in self.entries.values()
+                if e["album_share_token"] == album_share_token}
 
     def add(self, google_media_id: str, *, md5_hash: str, size_bytes: int,
             album_share_token: str, first_synced: str | None = None) -> None:

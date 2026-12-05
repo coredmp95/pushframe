@@ -1012,11 +1012,31 @@ def test_run_stopped_by_the_listing_gate_never_sweeps(tmp_path, capsys):
 
 # --- quick-261205-90i: removal scoped to the album's tracked photos ----------
 
+def _photo(n: int) -> bytes:
+    """Like _jpeg, but distinct for n in 1..12: neighbouring _jpeg values can
+    compress to identical bytes, which would alias two photos' md5s."""
+    return _jpeg(20 * n)
+
+
+def _photo_assets(ns, *, selected: bool = True):
+    from pushframe.models.asset import Asset
+    return [Asset.model_construct(id=f"frame-{n}", md5_hash=get_md5(_photo(n)),
+                                  taken_at="2024-03-11T12:00:00.000Z",
+                                  selected=selected)
+            for n in ns]
+
+
+def _photo_router(listing_ns, **kw):
+    return _GoogleRouter(listing_ns=tuple(listing_ns),
+                         item_bodies={n: _photo(n) for n in range(1, 13)},
+                         metadata_count=len(tuple(listing_ns)), **kw)
+
+
 def _seed_manifest(mpath, ns, token=ALBUM_ID):
     from pushframe.google.manifest import GoogleManifest
     m = GoogleManifest()
     for n in ns:
-        m.add(_gid(n), md5_hash=get_md5(_jpeg(n)), size_bytes=len(_jpeg(n)),
+        m.add(_gid(n), md5_hash=get_md5(_photo(n)), size_bytes=len(_photo(n)),
               album_share_token=token)
     m.save(mpath)
 
@@ -1036,8 +1056,7 @@ def _tracked_and_phone_run(tmp_path, aura, **kw):
     """Items 1..5 in the album, item 6 synced earlier and since removed."""
     return run_google_sync(
         "Cadre", "Fabrice", threshold=1.0,
-        session=_google_session(_GoogleRouter(listing_ns=(1, 2, 3, 4, 5),
-                                              metadata_count=5)),
+        session=_google_session(_photo_router(range(1, 6))),
         aura=aura, s3_client=_FakeS3(), sqs_client=_FakeSQS(),
         cache_dir=tmp_path / "cache",
         manifest_path=tmp_path / "manifest.json", **kw)
@@ -1045,8 +1064,9 @@ def _tracked_and_phone_run(tmp_path, aura, **kw):
 
 def test_removed_album_photo_is_hidden_and_phone_photo_left_visible(
         tmp_path, capsys):
+    assert len({get_md5(_photo(n)) for n in range(1, 13)}) == 12
     _seed_manifest(tmp_path / "manifest.json", range(1, 7))
-    aura = _FakeAura(_assets_for(6) + [_phone_asset("phone-9")])
+    aura = _FakeAura(_photo_assets(range(1, 7)) + [_phone_asset("phone-9")])
 
     assert _tracked_and_phone_run(tmp_path, aura) == 0
     out = capsys.readouterr().out
@@ -1064,7 +1084,7 @@ def test_removed_album_photo_is_hidden_and_phone_photo_left_visible(
 
 def test_strict_mirror_hides_the_phone_photo_too(tmp_path, capsys):
     _seed_manifest(tmp_path / "manifest.json", range(1, 7))
-    aura = _FakeAura(_assets_for(6) + [_phone_asset("phone-9")])
+    aura = _FakeAura(_photo_assets(range(1, 7)) + [_phone_asset("phone-9")])
     assert _tracked_and_phone_run(tmp_path, aura, strict_mirror=True) == 0
     out = capsys.readouterr().out
     assert "2 to hide" in out

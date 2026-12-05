@@ -234,6 +234,13 @@ def build_parser() -> argparse.ArgumentParser:
         '--pair', default=None,
         help='Run one named pair (album/frame from the config store)')
     gsync_parser.add_argument(
+        '--strict-mirror', action='store_true', default=False,
+        dest='strict_mirror',
+        help='Exact mirror: also hide frame photos that are not in the album '
+             'even if pushframe never sent them from it (for example photos '
+             'added from the Aura phone app). By default only photos '
+             'pushframe tracks from this album are hidden when they leave it')
+    gsync_parser.add_argument(
         '--scheduled', action='store_true', default=False,
         help='Timed-run semantics: a plan hiding too many photos (over the '
              'mass-hide safety threshold) SKIPS AND LOGS '
@@ -2741,6 +2748,8 @@ def _main(argv=None) -> int:
                   else '--all' if args.all_pairs
                   else f'{args.album!r} --frame {args.frame!r}')
         command = f'google-sync {target}'
+        if args.strict_mirror:
+            command += ' --strict-mirror'
         return _bookkept_run(
             'google-sync',
             lambda: _under_account_lock(
@@ -2751,7 +2760,8 @@ def _main(argv=None) -> int:
                                         batch_size=args.batch_size,
                                         pair=args.pair,
                                         run_all=args.all_pairs,
-                                        scheduled=args.scheduled)),
+                                        scheduled=args.scheduled,
+                                        strict_mirror=args.strict_mirror)),
             scheduled=args.scheduled, report_tag=args.report_tag,
             report_level=args.report, report_to=args.report_to,
             command=command)

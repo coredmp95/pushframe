@@ -487,6 +487,10 @@ class SyncPlan:
     # Visible frame assets with no content hash: the mirror cannot match them
     # to the album, so it never touches them -- and the report must say so.
     unmanaged_visible: list = field(default_factory=list)
+    # google-sync only (set by gsync.run_google_sync_plan, never by
+    # compute_plan): visible hash-bearing frame photos the album does not
+    # demand and the manifest does not track for this album, left as-is.
+    untracked_visible: list = field(default_factory=list)
 
 
 def compute_plan(local_hashes: dict[str, list[Path]], frame_assets: list, skipped_non_image: int = 0) -> SyncPlan:

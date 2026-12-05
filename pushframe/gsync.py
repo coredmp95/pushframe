@@ -11,7 +11,10 @@ plan-01 bounded pool (CSE-01) while every frame write stays inside
 execute_plan's synchronous, WriteBudget-paced path — concurrency never
 crosses the Aura client seam. Removal is HIDE-ONLY (CSE-06, SAFE-03):
 `removal_mode='hide'` is passed unconditionally and no delete tier exists on
-the google-sync surface.
+the google-sync surface. The removal SCOPE is the album's tracked photos: only
+frame photos whose md5 the manifest records under this album's share token are
+hidden when the album no longer wants them, so photos sent to the frame by
+other means stay visible. `strict_mirror` gives the exact mirror instead.
 
 The load-bearing rule (CSE-03 / roadmap criterion 3): demand is rebuilt from
 the album LISTING plus the MANIFEST — never from a directory walk of the
@@ -26,6 +29,7 @@ never contributes to demand.
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -224,6 +228,8 @@ def run_google_sync_plan(listing, manifest, staged, cache_dir: Path,
                          frame_assets: list, *,
                          metadata_item_count: int | None = None,
                          skipped_non_image: int = 0,
+                         album_share_token: str | None = None,
+                         strict_mirror: bool = False,
                          ) -> tuple[object, list[tuple[str, str]], int | None]:
     """The pure plan computation: SAFE-01 gates → demand → v2.0's compute_plan.
 
@@ -231,6 +237,13 @@ def run_google_sync_plan(listing, manifest, staged, cache_dir: Path,
     SafeSyncError — never returns a plan — when the listing or the frame
     asset listing cannot be trusted (empty / truncated / below-metadata
     listing via check_listing_trust, or an empty frame listing).
+
+    Removal scope: `to_delete` keeps only the assets whose md5_hash the
+    manifest records under `album_share_token`; the others move to
+    `untracked_visible`, in their original order. No manifest, an empty one
+    or no token therefore hides nothing. `strict_mirror=True` returns
+    compute_plan's exact mirror unchanged. Uploads and re-shows are the same
+    in both modes.
     """
     check_listing_trust(listing, metadata_item_count)
     if not frame_assets:
@@ -263,6 +276,14 @@ def run_google_sync_plan(listing, manifest, staged, cache_dir: Path,
                     and item["id"] not in drifted_ids):
                 drifted_ids.append(item["id"])
         raise SafeSyncError.manifest_drift(drifted_ids)
+
+    if not strict_mirror:
+        tracked = (manifest.tracked_md5s(album_share_token)
+                   if manifest is not None else set())
+        kept = [a for a in plan.to_delete if a.md5_hash in tracked]
+        left = [a for a in plan.to_delete if a.md5_hash not in tracked]
+        plan = dataclasses.replace(plan, to_delete=kept,
+                                   untracked_visible=left)
 
     return plan, failures, videos
 
@@ -300,6 +321,16 @@ def format_plan_report(plan, failures: list[tuple[str, str]],
                 lines.append(
                     f'  ? {asset.id} (taken {asset.taken_at_dt}) '
                     f'\u2014 no content hash, unmanaged')
+    # Count only, in every mode: these photos are not touched, and a
+    # scheduled log lists only what a delta touched.
+    untracked = getattr(plan, 'untracked_visible', None) or []
+    if untracked:
+        lines.append(
+            f"Left visible: {len(untracked)} photo(s) on the frame are not in "
+            f"the album and were not sent from it by pushframe (for example, "
+            f"added from the Aura phone app) \u2014 kept as they are; "
+            f"--strict-mirror would hide them"
+        )
     if videos_skipped is not None:
         lines.append(
             f"Videos skipped: {videos_skipped} (metadata delta — videos are "
@@ -382,14 +413,18 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
                     list_shared=None, cache_dir=None, vault_path=None,
                     manifest_path=None, batch_size: int | None = None,
                     pair: str | None = None, run_all: bool = False,
-                    scheduled: bool = False, wire_state_path=None) -> int:
+                    scheduled: bool = False, wire_state_path=None,
+                    strict_mirror: bool = False) -> int:
     """`pair=` selects a named pair (album+frame from the config store, state
     sharded under the pair name); `run_all=True` runs every configured pair
     with ONE shared budget (MTF-03), recording per-pair outcomes and NEVER
     aborting the loop on one pair's failure (D-02) — exit 1 if any failed.
     `scheduled=True` flips SAFE-02's threshold gate to SKIP-AND-LOG (TMR-03:
     a timed run that would mass-hide reports and stops; it must not proceed
-    silently and must not fail the unit)."""
+    silently and must not fail the unit).
+    By default only photos pushframe tracks from this album are hidden;
+    `strict_mirror=True` hides every visible frame photo the album does not
+    want (the exact mirror), and is forwarded to every pair."""
     """The mutating half: album → frame mirror end to end (plan 18-03).
 
     DI seams mirror run_sync/run_google_album conventions: session/aura/s3/
@@ -497,6 +532,7 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
                                  manifest_path=m_path,
                                  batch_size=batch_size,
                                  scheduled=scheduled,
+                                 strict_mirror=strict_mirror,
                                  wire_state_path=wire.state_path_for(pair=name))
             results.append((name, rc))
         failed = [n for n, rc in results if rc != 0]
@@ -703,6 +739,8 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
         plan, failures, videos = run_google_sync_plan(
             listing, manifest, staged, cdir, frame_assets,
             metadata_item_count=metadata_count,
+            album_share_token=album.album_id,
+            strict_mirror=strict_mirror,
         )
     except SafeSyncError as e:
         print(f'google-sync failed: {e}')
