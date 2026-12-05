@@ -476,7 +476,9 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
     from pushframe.google import wire
     from pushframe.google.redaction import redact_tokens
     from pushframe.google.vault import CookieVaultError
-    from pushframe.cli import _print_album_candidates, resolve_album, resolve_frame
+    from pushframe.cli import (
+        _print_album_candidates, resolve_album, resolve_frame,
+        short_link_problem)
 
     if input_fn is None:
         input_fn = input
@@ -565,6 +567,14 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
         # handled above only when run_all=True; a literal '--all' frame name
         # without the flag is a user mistake — keep it explicit:
         pass
+
+    # A short link has no album id to name the cache directory after: refuse
+    # before any vault read or network call. Pair runs pass cache_dir and are
+    # not concerned.
+    problem = short_link_problem(album_target) if cache_dir is None else None
+    if problem:
+        print(f'google-sync failed: {problem}')
+        return 2
 
     # Wire-format watch (quick-261014-tlx): per-pair state file in pair mode
     # (forwarded by the loop above), else keyed by the album target.

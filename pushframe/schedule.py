@@ -208,6 +208,12 @@ def _exec_start_for(pair: str | None = None, album: str | None = None,
         spec = (config_store.load().get('pairs', {}) or {}).get(pair or '', {})
         album = spec.get('album', album)
         frame = spec.get('frame', frame)
+        # The job runs in single-album mode, which refuses a short link:
+        # refuse at install time rather than at every tick.
+        from pushframe.cli import short_link_problem
+        problem = short_link_problem(album)
+        if problem:
+            raise ScheduleError(problem)
         parts += [lit('google-sync'), val(album, 'album'), lit('--frame'),
                   val(frame, 'frame'),
                   lit('--apply'), lit('--yes'), lit('--scheduled')]

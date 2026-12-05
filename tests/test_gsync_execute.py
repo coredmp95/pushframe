@@ -221,11 +221,14 @@ class _WaityBudget:
 def _jpeg(n: int) -> bytes:
     """Deterministic, PIL-decodable JPEG — _prep_upload decodes the bytes
     (data_uti comes from the decoded format, not the filename), so staged
-    bytes must be real images for the upload path to proceed."""
+    bytes must be real images for the upload path to proceed. Distinct bytes
+    for every n: the JPEG comment segment carries n (neighbouring colours
+    alone can compress to identical bytes)."""
     import io
     from PIL import Image
     buf = io.BytesIO()
-    Image.new('RGB', (4, 4), (n % 255, 0, 0)).save(buf, format='JPEG')
+    Image.new('RGB', (4, 4), (n % 255, 0, 0)).save(
+        buf, format='JPEG', comment=f'pushframe-test-jpeg-{n}'.encode())
     return buf.getvalue()
 
 
@@ -1022,8 +1025,8 @@ def test_run_stopped_by_the_listing_gate_never_sweeps(tmp_path, capsys):
 # --- quick-261205-90i: removal scoped to the album's tracked photos ----------
 
 def _photo(n: int) -> bytes:
-    """Like _jpeg, but distinct for n in 1..12: neighbouring _jpeg values can
-    compress to identical bytes, which would alias two photos' md5s."""
+    """The bytes of photo n in the removal-scope tests (kept for its existing
+    callers; _jpeg is itself distinct per n)."""
     return _jpeg(20 * n)
 
 

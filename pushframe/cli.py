@@ -1405,6 +1405,9 @@ def resolve_album(target: str, albums: list) -> AlbumResolution:
        (numbered choice is the caller's print; no silent pick, T-17-06).
        "Cadre" next to "Cadre 2025" resolves "Cadre".
     3. Zero matches -> not_found with every album as candidates.
+
+    A photos.app.goo.gl link carries no album id; the single-album callers
+    refuse it first (short_link_problem).
     """
     import re as _re
 
@@ -1422,6 +1425,24 @@ def resolve_album(target: str, albums: list) -> AlbumResolution:
     if len(name_matches) > 1:
         return AlbumResolution(album=None, status='ambiguous', candidates=name_matches)
     return AlbumResolution(album=None, status='not_found', candidates=albums)
+
+
+def short_link_problem(target: str | None) -> str | None:
+    """The refusal message when `target` is a photos.app.goo.gl link that
+    resolve_album would take whole as the album id, else None. The message
+    never echoes the link.
+    """
+    import re as _re
+
+    if (not target or 'photos.app.goo.gl/' not in target
+            or _re.search(r"/share/([A-Za-z0-9_-]+)", target)):
+        return None
+    return ('a photos.app.goo.gl short link carries no album id (pushframe '
+            'does not follow its redirect). Use the album name '
+            '(`pushframe google-album --list` shows them), or open the short '
+            'link in a browser and use the full '
+            'https://photos.google.com/share/… address it lands on, with its '
+            '?key=… part.')
 
 
 def _print_album_candidates(candidates: list, numbered: bool = False,
@@ -1460,6 +1481,11 @@ def run_google_album(target: str, *, debug: bool = False, session=None,
     if target is None and not list_all:
         print("google-album: provide an album name, share URL, or id "
               "(or pass --list to discover the account's shared albums)")
+        return 2
+
+    problem = None if list_all else short_link_problem(target)
+    if problem:
+        print(f'google-album failed: {problem}')
         return 2
 
     if session is None:
