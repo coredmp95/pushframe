@@ -3,8 +3,8 @@
 Three operator levels, chosen per job with `schedule add --report LEVEL`:
 
 - DEBUG  email on EVERY run with the full run output plus the pushframe log
-         tail (last 100 lines of logs/file_*.log) — for "something is not
-         quite right, I need precise traces".
+         tail (last 100 lines of logs/file_*.log, secrets masked) — for
+         "something is not quite right, I need precise traces".
 - INFO   email on EVERY run, the run summary (plan, applied, prune, the
          per-pair sections of a --all run).
 - ERROR  email ONLY when the run failed or carries a potential problem:
@@ -28,6 +28,12 @@ redact_secrets() and redacted_traceback() are the ONE formatter for crash
 text that leaves the process, whether to the job log or to an email: no
 local variables, secrets masked, and fail-closed (a placeholder, never the
 raw text, when formatting or redaction itself fails).
+
+redact_secrets() is also the one formatter for every part of a report email
+(subject, command line, run output, log tail), at every level. deliver()
+fails closed per part: a part whose masking raises is replaced by
+`(<part> withheld: redaction failed)` and is never sent raw. The log files
+on disk are not rewritten.
 """
 from __future__ import annotations
 
@@ -300,11 +306,19 @@ def deliver(level, *, command: str, rc: int, output: str, duration_s: float,
     cfg['to'] = recipient
     if not cfg.get('from'):
         cfg['from'] = f'pushframe@{socket.gethostname()}'
-    subject = build_subject(tag, lvl, rc, output)
-    body = build_body(lvl, command=command, rc=rc,
-                      started_ts=started_ts if started_ts is not None else time.time(),
-                      duration_s=duration_s, output=output,
-                      log_tail=tail_log() if lvl == 'DEBUG' else None)
+    # The gate and the subject read the RAW output (the problem markers must
+    # keep matching); only what leaves the process is masked.
+    subject = _redacted_or_withheld(build_subject(tag, lvl, rc, output),
+                                    'subject')
+    if subject == '(subject withheld: redaction failed)':
+        subject = f'[pushframe] {subject}'
+    body = build_body(
+        lvl, command=_redacted_or_withheld(command, 'command'), rc=rc,
+        started_ts=started_ts if started_ts is not None else time.time(),
+        duration_s=duration_s,
+        output=_redacted_or_withheld(output, 'run output'),
+        log_tail=(_redacted_or_withheld(tail_log(), 'log tail')
+                  if lvl == 'DEBUG' else None))
     try:
         send(cfg, subject, body, smtp_factory=smtp_factory)
     except Exception as e:
@@ -324,6 +338,13 @@ _SECRET_ENV_VARS = ('PUSHFRAME_PASSWORD', 'AURA_PASSWORD',
 _PYDANTIC_INPUT_RE = re.compile(r'(input_value=)(.*)(, input_type=)')
 
 _BEARER_RE = re.compile(r"""(\bBearer[ \t]+)[^\s,;'"]+""", re.IGNORECASE)
+
+# Presigned-URL query values (SigV4 and SigV2). `=` only: prose such as
+# "credentials expired" stays readable.
+_PRESIGNED_RE = re.compile(
+    r"(?P<name>(?<![\w-])(?:x-amz-signature|x-amz-credential|signature)=)"
+    r"""[^&\s"'<>]+""",
+    re.IGNORECASE)
 
 # `name=value`, `"name": "value"`, `name : value`. The lookbehind at the end
 # of the name keeps exception class names (CookieVaultError: …) readable.
@@ -379,15 +400,27 @@ def _mask_pydantic_input(match: re.Match) -> str:
 
 def redact_secrets(text: str) -> str:
     """Mask, in order: known secret values, truncated or container pydantic
-    inputs, secret-named key/value pairs (and Bearer words), then Google
-    capability tokens and cursors."""
+    inputs, secret-named key/value pairs (and Bearer words), presigned-URL
+    signatures, then Google capability tokens and cursors."""
     for secret in _known_secret_values():
         text = text.replace(secret, _MASK)
     text = _PYDANTIC_INPUT_RE.sub(_mask_pydantic_input, text)
     text = _BEARER_RE.sub(lambda m: m.group(1) + _MASK, text)
     for pattern in (_HEADER_SECRET_RE, _NAMED_SECRET_RE):
         text = pattern.sub(lambda m: m.group('name') + _MASK, text)
+    text = _PRESIGNED_RE.sub(lambda m: m.group('name') + _MASK, text)
     return redact_tokens(text)
+
+
+def _redacted_or_withheld(text: str | None, what: str) -> str | None:
+    """redact_secrets(text), or a fixed placeholder when redaction raises:
+    never the raw text. None stays None."""
+    if text is None:
+        return None
+    try:
+        return redact_secrets(text)
+    except Exception:
+        return f'({what} withheld: redaction failed)'
 
 
 def redacted_traceback(exc: BaseException) -> str:
