@@ -966,3 +966,168 @@ def test_gsync_report_escalation_email_end_to_end(cfg_path, monkeypatch, capsys)
     assert rc == 1
     assert len(sent) == 1
     assert 'probable Google protocol change' in sent[0][1]
+
+
+# --- every part of a report email is masked (quick-261205-9oc) ----------------
+
+_COOKIE_SESSION = 'SESSIONCOOKIESECRET0123'
+_COOKIE_REMEMBER = 'REMEMBERCOOKIESECRET456'
+_LOG_SECRETS = (
+    _COOKIE_SESSION,
+    _COOKIE_REMEMBER,
+    'AUTHTOKENSECRET789',
+    'PUSHTOKENSECRET012',
+    'AMZCREDENTIALSECRET345',
+    'AMZSIGNATURESECRET678',
+    'AMZSECURITYTOKENSECRET901',
+    'SESSIONTOKENSECRET234',
+)
+_SIGNED_URL = ('https://bucket.s3.amazonaws.com/photo.jpg'
+               '?X-Amz-Algorithm=AWS4-HMAC-SHA256'
+               '&X-Amz-Credential=AMZCREDENTIALSECRET345'
+               '&X-Amz-Signature=AMZSIGNATURESECRET678'
+               '&X-Amz-Security-Token=AMZSECURITYTOKENSECRET901')
+
+
+def _configure_transport():
+    from pushframe import config_store
+    config_store.update(report={'to': 'me@example.com',
+                                'smtp_host': 'smtp.example.com'})
+
+
+def _sent(calls):
+    """(subject, body) of the one email the fake SMTP recorded."""
+    send = [c for c in calls if c[0] == 'send']
+    assert len(send) == 1
+    return send[0][3], send[0][4]
+
+
+def test_debug_email_masks_secrets_from_real_log_lines(cfg_path, tmp_path,
+                                                       monkeypatch):
+    """The DEBUG tail is built from lines the real Client writes through the
+    same loguru file sink (default format) as Aura._init_logger()."""
+    import httpx
+    from loguru import logger
+
+    from pushframe.client import Client
+    from pushframe.report import deliver
+
+    _clean_env(monkeypatch)
+    _configure_transport()
+    monkeypatch.chdir(tmp_path)
+
+    def handler(request):
+        if request.url.path.endswith('/login'):
+            return httpx.Response(
+                200,
+                headers=[
+                    ('set-cookie',
+                     f'_pushd_session={_COOKIE_SESSION}; Path=/; HttpOnly'),
+                    ('set-cookie',
+                     f'remember_user_token={_COOKIE_REMEMBER}; Path=/'),
+                ],
+                json={'auth_token': 'AUTHTOKENSECRET789',
+                      'push_token': 'PUSHTOKENSECRET012',
+                      'signed_url': _SIGNED_URL})
+        return httpx.Response(
+            401, json={'message': 'session rejected',
+                       'session_token': 'SESSIONTOKENSECRET234'})
+
+    log_file = tmp_path / 'logs' / 'file_2026-12-05_test.log'
+    sink = logger.add(str(log_file))
+    try:
+        client = Client(transport=httpx.MockTransport(handler),
+                        base_url='https://api.example.test/v5')
+        client.post('/login', data={'email': 'me@example.com'})
+        with pytest.raises(httpx.HTTPStatusError):
+            client.get('/frames')
+    finally:
+        logger.remove(sink)
+
+    # precondition: this is the real line shape, and the raw file holds it
+    assert _COOKIE_SESSION in log_file.read_text()
+
+    calls = []
+    assert deliver('DEBUG', command='google-sync --pair p', rc=0,
+                   output=OK_OUT, duration_s=1.0,
+                   smtp_factory=_factory(calls)) is None
+    subject, body = _sent(calls)
+    for secret in _LOG_SECRETS:
+        assert secret not in subject, secret
+        assert secret not in body, secret
+    assert '***REDACTED***' in body
+    assert 'log tail' in body
+    assert 'Plan: 0 to upload' in body
+
+
+def test_report_email_masks_share_key_in_command_and_output(cfg_path,
+                                                            monkeypatch):
+    from pushframe.report import deliver
+
+    _clean_env(monkeypatch)
+    _configure_transport()
+    link = ('https://photos.google.com/share/AF1Qip'
+            + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4' + '?key=SHAREKEYSECRET')
+    command = f"google-sync '{link}' --frame 'Salon'"
+    output = (f'=== pair [family]: album "{link}" → frame "Salon" ===\n'
+              + HIDE_OUT)
+
+    calls = []
+    assert deliver('INFO', command=command, rc=0, output=output,
+                   duration_s=1.0, smtp_factory=_factory(calls)) is None
+    subject, body = _sent(calls)
+    assert 'SHAREKEYSECRET' not in subject
+    assert 'SHAREKEYSECRET' not in body
+    assert '111 uploaded, 2 hidden' in subject
+    assert HIDE_OUT in body
+    assert "--frame 'Salon'" in body
+
+
+def test_report_redaction_failure_withholds_each_part(cfg_path, tmp_path,
+                                                      monkeypatch):
+    from pushframe import report as report_mod
+
+    _clean_env(monkeypatch)
+    _configure_transport()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'logs').mkdir()
+    (tmp_path / 'logs' / 'file_2026-12-05_test.log').write_text(
+        'Response Cookies: LOGSECRETVALUE\n')
+
+    def boom(text):
+        raise RuntimeError('redaction exploded')
+
+    monkeypatch.setattr(report_mod, 'redact_secrets', boom)
+    calls = []
+    assert report_mod.deliver(
+        'DEBUG', command='google-sync COMMANDSECRETVALUE', rc=0,
+        output='Applied: OUTPUTSECRETVALUE', duration_s=1.0,
+        smtp_factory=_factory(calls)) is None          # still sent
+    subject, body = _sent(calls)
+    assert '(log tail withheld: redaction failed)' in body
+    assert '(run output withheld: redaction failed)' in body
+    assert '(command withheld: redaction failed)' in body
+    assert 'withheld: redaction failed' in subject
+    for raw in ('LOGSECRETVALUE', 'COMMANDSECRETVALUE', 'OUTPUTSECRETVALUE',
+                'Response Cookies', 'Applied:'):
+        assert raw not in subject, raw
+        assert raw not in body, raw
+    assert 'Result:   OK (exit 0)' in body
+
+
+def test_redact_secrets_masks_presigned_url_signatures():
+    from pushframe.report import redact_secrets
+
+    out = redact_secrets(_SIGNED_URL)
+    assert 'AMZCREDENTIALSECRET345' not in out
+    assert 'AMZSIGNATURESECRET678' not in out
+    assert 'AMZSECURITYTOKENSECRET901' not in out
+    assert 'X-Amz-Algorithm=AWS4-HMAC-SHA256' in out
+
+    sigv2 = redact_secrets('https://s3.example.test/k?AWSAccessKeyId=AKID'
+                           '&Signature=SIGV2SECRETVALUE&Expires=17')
+    assert 'SIGV2SECRETVALUE' not in sigv2
+    assert '&Expires=17' in sigv2
+
+    prose = 'AWS credentials expired mid-run'
+    assert redact_secrets(prose) == prose
