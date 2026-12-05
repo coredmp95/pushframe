@@ -14,6 +14,8 @@ frames; it is not affiliated with Aura Frames Inc.
 
 ## [Unreleased]
 
+## [5.1.42] - 2026-12-05
+
 ### Changed
 
 - `google-sync` no longer hides every frame photo that is missing from the
