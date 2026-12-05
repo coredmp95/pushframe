@@ -1131,3 +1131,26 @@ def test_redact_secrets_masks_presigned_url_signatures():
 
     prose = 'AWS credentials expired mid-run'
     assert redact_secrets(prose) == prose
+
+
+def test_redact_secrets_masks_a_token_cut_by_the_401_body_truncation():
+    """The client cuts a 401 server body at 300 characters, which can leave a
+    token value as an unterminated quoted string."""
+    import httpx
+
+    from pushframe.client import Client
+    from pushframe.report import redact_secrets
+
+    cut = Client._safe_body_text(httpx.Response(
+        401, json={'message': 'm' * 200,
+                   'session_token': 'CUTTOKENSECRET' + 'z' * 100}))
+    assert 'CUTTOKENSECRET' in cut and cut.endswith('...')   # precondition
+    out = redact_secrets(f'google-sync failed: server body: {cut}\nPlan: next')
+    assert 'CUTTOKENSECRET' not in out
+    assert 'mmmm' in out and out.endswith('\nPlan: next')
+
+    assert 'CUTTOKENSECRET' not in redact_secrets(
+        "{'push_token': 'CUTTOKENSECRET...")
+    # a closed value still leaves the rest of its line readable
+    assert redact_secrets('{"push_token": "abcdef", "status": "ok"}') == \
+        '{"push_token": ***REDACTED***, "status": "ok"}'
