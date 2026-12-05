@@ -5,10 +5,10 @@ current_phase: 25
 current_phase_name: passed
 current_plan: 25-01 complete
 status: Verified — v5.1 phases 23-25 complete
-last_updated: "2026-12-03T05:59:01.274Z"
-last_activity: 2026-10-21
+last_updated: "2026-12-05T05:53:57.506Z"
+last_activity: 2026-12-03
 last_activity_desc: "Completed quick task 261012-qwv: review quick fixes (B1, B2, S4, S5)"
-state_head: 726fbd48a13d147fb478a1deb840f0abb3cb28fc
+state_head: 7e2ff84e191f80f792cc9a587c272ad36ff3792d
 progress:
   total_phases: 3
   completed_phases: 3
@@ -55,5 +55,6 @@ Status: Verified — v5.1 phases 23-25 complete
 | 261021-c1k | per-account run lock for scheduled jobs | 2026-10-21 | 01849f8 | [261021-c1k-per-account-run-lock-for-scheduled-jobs](./quick/261021-c1k-per-account-run-lock-for-scheduled-jobs/) |
 | 10 | deps: Pillow 13.0.0 + certifi 2026.10.19 (pip-audit clean) | 2026-10-21 | 7d75986 | — |
 | 261203-98p | unattended runs: crash keeps footer and email; orphan cache sweep; real prune count | 2026-12-03 | 726fbd4 | [261203-98p-unattended-run-crash-report-and-cache-or](./quick/261203-98p-unattended-run-crash-report-and-cache-or/) |
+| 261205-90i | google-sync hides only photos tracked from the album; --strict-mirror keeps the exact mirror | 2026-12-05 | 7e2ff84 | [261205-90i-google-sync-ne-masque-que-les-photos-sui](./quick/261205-90i-google-sync-ne-masque-que-les-photos-sui/) |
 
-Last activity: 2026-12-03 - Completed quick task 261203-98p: unattended-run crash bookkeeping and cache cleanup
+Last activity: 2026-12-05 - Completed quick task 261205-90i: google-sync hides only photos tracked from the album
