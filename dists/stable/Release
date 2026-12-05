@@ -1,0 +1,11 @@
+Origin: pushframe
+Label: pushframe
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Description: unofficial pushframe CLI repository (not affiliated with Aura Frames Inc.)
+Date: Sat, 05 Dec 2026 06:35:48 UTC
+SHA256:
+ 6de8b944bb7864ab0c13443f724f5a08fc9c5b45aa0012da1e5353d862213bf1 1122 main/binary-amd64/Packages
+ 84a480889d4e3d7b4e07b3b8e4748b0c5790d498e50ecd1e86a8c1d57c4b86ac 730 main/binary-amd64/Packages.gz

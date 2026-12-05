@@ -1,0 +1,27 @@
+Package: pushframe
+Version: 5.1.42
+Architecture: amd64
+Maintainer: Fabrice DIDIERJEAN <coredmp95@gmail.com>
+Installed-Size: 219672
+Depends: ca-certificates, libc6
+Filename: pool/main/p/pushframe/pushframe_5.1.42_amd64.deb
+Size: 61571886
+MD5sum: 229a3478240a3c5d9c83d40217eb05ba
+SHA1: b280a5085d69667c40d7dfe3e575335bc505ead3
+SHA256: d79ba57b6a0778123fddc5c5c5077eed1a2a8aa20029494c0f6147ec0961719c
+Section: utils
+Priority: optional
+Homepage: https://github.com/coredmp95/pushframe
+Description: unofficial community CLI for Aura Frames digital photo frames
+ pushframe syncs a local photo folder or a Google Photos album onto an Aura
+ digital photo frame through its own local pipeline: content-hash dedupe,
+ hide-by-default mirror semantics, a pruned download cache with a persistent
+ manifest, and an anti-abuse paced write path.
+ .
+ The package embeds its own Python 3.14 runtime (no system Python is used or
+ modified); amd64-only for that reason.
+ .
+ Unofficial community tool — not affiliated with or endorsed by Aura Frames
+ Inc. Originally a fork of zmanowar's auraframes; see the project README for
+ provenance.
+
