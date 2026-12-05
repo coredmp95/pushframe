@@ -57,11 +57,31 @@ the account. The main building blocks:
    staged files are never reused across runs.
 3. **Persistent manifest** — `~/.config/pushframe/google-manifest.json`
    (mode `0600`, or per-pair under `~/.config/pushframe/pairs/<name>/` for
-   named pairs) maps each Google photo id to its md5. The plan is rebuilt from
+   interactive `--pair`/`--all` runs) maps each Google photo id to its md5 and
+   the share token of the album it was recorded from. The plan is rebuilt from
    the **album listing + manifest**, never from a walk of the pruned cache —
    that is what makes disk minimisation safe: "already synced" and "removed
    from the album" stay distinguishable. The ONE enumeration of a cache dir
    (the orphan sweep above) only deletes; nothing it sees feeds the plan.
+
+   The manifest also **scopes removals**. By default a visible frame photo the
+   album no longer wants is hidden only if its md5 is recorded under the
+   **current album's share token**; every other one stays visible and is
+   counted (`Left visible: N`). `--strict-mirror` skips this filter.
+   - Entries survive their item leaving the album (only the manifest-drift
+     remedy forgets entries, and only for items still listed), so a photo
+     synced once and removed since stays tracked.
+   - An absent or empty manifest, or one with no entry under this token, hides
+     nothing.
+   - A run only hides what its own manifest tracks. Single-album runs and
+     every `schedule add` job (`--pair` jobs included: they are rendered as
+     `google-sync "<album>" --frame "<frame>"`) share the default file;
+     interactive `--pair`/`--all` runs use the pair's file.
+   - After a re-share (new token), an `--apply` run that reaches its end
+     re-links the entries of still-listed ids to the new token; dry runs and
+     runs that stop early never do. A photo removed from the album between the
+     re-share and that first `--apply` run is recorded only under the old
+     token, so it is left visible.
 
 A steady-state run therefore costs two listings and transfers nothing. The
 diff is computed by md5 on both sides, so dedupe works **across accounts**: a
@@ -76,7 +96,10 @@ name) is re-shown, never re-uploaded.
 - The **mass-hide gate**: a plan hiding more than a fraction of the frame's
   photos (20 % by default, `PUSHFRAME_GOOGLE_SYNC_REMOVAL_THRESHOLD`)
   demands an explicit confirmation interactively; a **scheduled** run skips
-  and logs instead of proceeding.
+  and logs instead of proceeding. The numerator is the removal count after the
+  manifest scoping above (with `--strict-mirror`, every visible photo the
+  album does not want); the denominator is every frame photo with a content
+  hash.
 - **Hide-only removals** on this verb: the irreversible tiers (`--delete`,
   `--hard-delete`) exist only on the local-directory `sync`.
 - **Failed downloads are never uploaded** — a partial or failed download is

@@ -251,6 +251,21 @@ anti-abuse trip, which pushframe detects and stops at the first refusal)
 the unit just ends; the next tick is the retry. Logs land in
 `~/.local/state/pushframe/<job>.log`.
 
+**What a timer hides.** A scheduled `google-sync` has the same removal scope
+as a manual one: only photos pushframe tracks from the album are hidden when
+they leave it (see [`google-sync`](#google-sync--mirror-an-album-onto-a-frame)).
+For the exact mirror, install the job with `--strict-mirror`:
+
+```bash
+pushframe schedule add nightly --pair family --every 1d --strict-mirror
+```
+
+Timers installed without the flag, including every one installed before it
+existed, use the default scope as soon as pushframe is upgraded. To keep the
+exact mirror, re-run the same `pushframe schedule add <job> …` command with
+`--strict-mirror` added: it rewrites the unit. The flag is for google-sync
+jobs; with `--sync-dir` it is refused and nothing is written.
+
 Three safety properties in scheduled mode:
 
 - **A mass-hide is skipped, not applied**: a plan that would hide more
@@ -971,8 +986,8 @@ opt-in.
 
 ```
 usage: pushframe google-sync [-h] [--frame FRAME] [--all] [--pair PAIR]
-                             [--scheduled] [--apply] [--yes] [--debug]
-                             [--batch-size BATCH_SIZE]
+                             [--strict-mirror] [--scheduled] [--apply]
+                             [--yes] [--debug] [--batch-size BATCH_SIZE]
                              [album]
 ```
 
@@ -995,6 +1010,26 @@ positional (`pushframe google-sync --pair family --apply`). Exit codes: `0`
 dry-run/aborted confirmation, `1` failure, `2` usage/ambiguity (album not
 found, no pairs configured…).
 
+**Removal scope.** By default a run hides only photos pushframe tracks from
+this album that have left it: the frame photo's md5 is in the manifest under
+this album's share token. Every other visible photo that is not in the album
+(added from the Aura phone app, for example) stays visible, and the plan
+counts it:
+
+```text
+Left visible: 3 photo(s) on the frame are not in the album and were not sent from it by pushframe (for example, added from the Aura phone app) — kept as they are; --strict-mirror would hide them
+```
+
+`--strict-mirror` gives the exact mirror instead: every visible photo with a
+content hash that is not in the album is hidden, and no `Left visible` line is
+printed. It applies to `--pair` and `--all` too. Uploads and re-shows are the
+same in both modes, and a hidden photo is re-shown only if the album contains
+it. An absent or empty manifest hides nothing. The mass-hide threshold counts
+only the photos the plan would hide. When an `--apply` run finds listed photos
+recorded under another share token (an album re-shared under a new link), it
+re-links them and prints
+`Manifest: N entries re-linked to this album (recorded under another share token, e.g. before a re-share)`.
+
 After an apply, the run prints `Applied: N uploaded, K hidden, R re-shown`
 (e.g. `Applied: 74 uploaded, 2 hidden, 0 re-shown` on the first live
 95-photo run), then cleans that album's staging cache: it prunes the
@@ -1004,7 +1039,10 @@ removed; K failed download(s) kept for retry`. Only manifest-backed progress
 survives; dry runs and runs stopped by a safety gate never clean. When the frame already mirrors the album, the run stops
 right after the plan with `Nothing to do — the frame already mirrors the
 album (…)` — no confirmation, no write calls, and no `--yes` needed even
-non-interactively. Downloads follow the same rule: every album item the
+non-interactively. If photos are left visible, that line reads instead
+`Nothing to do for the album (U unchanged, H already hidden) — N other
+visible photo(s) on the frame were not sent from this album by pushframe and
+are left as they are.` Downloads follow the same rule: every album item the
 manifest already covers is skipped entirely, so a steady-state run
 transfers zero photos.
 

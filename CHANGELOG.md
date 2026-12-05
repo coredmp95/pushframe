@@ -14,6 +14,33 @@ frames; it is not affiliated with Aura Frames Inc.
 
 ## [Unreleased]
 
+### Changed
+
+- `google-sync` no longer hides every frame photo that is missing from the
+  album. By default it hides only photos pushframe tracks from that album:
+  their md5 is in the manifest under the album's share token. Photos sent from
+  the Aura phone app and absent from the album stay visible, and the plan
+  counts them: `Left visible: N photo(s) …`. When there is nothing else to do,
+  the `Nothing to do` line counts them instead of saying the frame already
+  mirrors the album. Neither line makes a `--report ERROR` job send an email.
+  Uploads and re-shows are unchanged, and the mass-hide gate counts only the
+  photos a plan would hide.
+- `google-sync --strict-mirror` keeps the previous exact mirror, also with
+  `--pair` and `--all`. `schedule add … --strict-mirror` installs a timer with
+  it (google-sync jobs only; refused with `--sync-dir`).
+- An absent or empty manifest hides nothing.
+- A re-shared album (new share token): an `--apply` run re-links the entries of
+  photos still listed and prints `Manifest: N entries re-linked to this album
+  (…)`, so removing them later hides them again. Photos removed between the
+  re-share and that first `--apply` run are left visible.
+
+**Operator note.** Existing timers carry no flag, so they switch to the new
+default on upgrade. To keep the exact mirror, re-run the same
+`pushframe schedule add <job> …` command with `--strict-mirror` added; it
+rewrites the unit. Upgrading by itself triggers no new hide, upload or
+download. Phone photos that earlier runs already hid stay hidden; re-show them
+in the Aura app.
+
 ## [5.1.41] - 2026-12-04
 
 ### Fixed

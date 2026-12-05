@@ -371,6 +371,13 @@ no writes:
 Nothing to do — the frame already mirrors the album (757 unchanged, 8 already hidden).
 ```
 
+When the frame also holds photos the run leaves visible (see below), the line
+counts them instead of claiming a mirror:
+
+```text
+Nothing to do for the album (757 unchanged, 8 already hidden) — 3 other visible photo(s) on the frame were not sent from this album by pushframe and are left as they are.
+```
+
 #### Mirror semantics
 
 - **Remove a photo from the Google album**, re-run with `--apply`: it is
@@ -380,18 +387,33 @@ Nothing to do — the frame already mirrors the album (757 unchanged, 8 already 
 - **The mirror is photos-only, by design** — a photo frame shows photos. A
   video in the album is skipped, and the run says so with a counted line
   (never silently).
-- **Photos on the frame that are not in the album** (added from the phone
-  app, say) are **hide candidates** at the next `--apply` — the album is
-  the source of truth. The 20 % mass-hide guard stands between such a plan
-  and your frame: interactively you confirm with the counts on screen;
-  scheduled, the run skips and logs instead (and the album itself is not
-  synced that night — review with a manual `google-sync` dry run).
+- **Only photos pushframe tracks from this album are hidden when they leave
+  it**: their md5 is in the manifest under this album's share token (an
+  `--apply` run uploaded them, or found them listed in the album and already
+  on the frame). Photos added from the Aura phone app and absent from the
+  album **stay visible**, and so does anything else pushframe does not track
+  for this album. The plan counts them: `Left visible: N photo(s) …`.
+- **`--strict-mirror` gives the exact mirror**: every visible photo that is
+  not in the album is hidden, wherever it came from (photos without a content
+  hash are never touched). For a timer, install it with
+  `schedule add … --strict-mirror`.
+- **Photos already hidden are not re-shown automatically.** Phone photos that
+  earlier runs hid stay hidden unless the album contains them; re-show them
+  in the Aura app.
+- **A phone photo whose bytes are also in the album becomes tracked** at the
+  next `--apply`, and is hidden if you later remove it from the album.
+- **No manifest, no hides**: with an absent or empty manifest nothing is
+  hidden. Likewise, after an album is re-shared under a new link, a photo
+  removed before the first `--apply` run on the new link is left visible.
 - An **empty or truncated album listing aborts** with an error instead of
   producing a plan — a Google-side glitch can never read as "delete/hide
   everything".
-- If a plan's removals exceed **20 % of the frame's photos**, an explicit
-  confirmation echoes both counts first (threshold overridable via
-  `PUSHFRAME_GOOGLE_SYNC_REMOVAL_THRESHOLD`).
+- If the photos a plan would actually hide exceed **20 % of the frame's
+  photos**, an explicit confirmation echoes both counts first (threshold
+  overridable via `PUSHFRAME_GOOGLE_SYNC_REMOVAL_THRESHOLD`). Photos left
+  visible do not count. A scheduled run skips and logs instead (and the album
+  itself is not synced that night — review with a manual `google-sync` dry
+  run).
 - **This verb never deletes.** Removal means hide; the gated
   `--delete`/`--hard-delete` tiers stay with `sync` only.
 
@@ -580,13 +602,17 @@ pairs do not mean five times the request rate. Scheduling one job per pair
 is fine: they share the same budget, and each job keeps its own
 `<job>.log`.
 
-**The one combination to avoid: two mirroring sources on the same frame** —
-two albums or two `sync` directories pointed at one frame. Each run would
-see the other's photos as "on the frame but not in my source" and **hide**
+**The one combination to avoid: two mirroring sources on the same frame.**
+A `sync` directory or a `google-sync --strict-mirror` hides everything on the
+frame that is not in its source. Point two of them at one frame and each run
+sees the other's photos as "on the frame but not in my source" and **hides**
 them; the other run re-shows them (`To re-show`, without re-uploading) and
-hides yours in return. Nothing is ever lost — hides are reversible and no
-verb here deletes — but the frame never settles, and scheduled runs can
-start skipping on the 20 % mass-hide guard. `google-sync --all` **refuses
+hides yours in return. Two default `google-sync` albums leave each other's
+photos alone; they collide only over a photo pushframe synced from both that
+has since left one of them (one hides it, the other re-shows it). Nothing is
+ever lost — hides are reversible and no verb here deletes — but the frame
+never settles, and scheduled runs can start skipping on the 20 % mass-hide
+guard. `google-sync --all` **refuses
 that configuration up front**: two pairs resolving to the same frame name
 (case-insensitive) stop the whole run with a named error before anything
 executes. Two *separate* single-pair jobs on one frame are still your call
