@@ -1014,7 +1014,8 @@ found, no pairs configured…).
 this album that have left it: the frame photo's md5 is in the manifest under
 this album's share token. Every other visible photo that is not in the album
 (added from the Aura phone app, for example) stays visible, and the plan
-counts it:
+counts it (a surplus visible copy of a tracked album photo is still hidden:
+one copy stays):
 
 ```text
 Left visible: 3 photo(s) on the frame are not in the album and were not sent from it by pushframe (for example, added from the Aura phone app) — kept as they are; --strict-mirror would hide them

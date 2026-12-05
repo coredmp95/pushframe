@@ -401,7 +401,9 @@ Nothing to do for the album (757 unchanged, 8 already hidden) — 3 other visibl
   earlier runs hid stay hidden unless the album contains them; re-show them
   in the Aura app.
 - **A phone photo whose bytes are also in the album becomes tracked** at the
-  next `--apply`, and is hidden if you later remove it from the album.
+  next `--apply`, and is hidden if you later remove it from the album. If the
+  frame shows two copies of an album photo, one stays and the surplus copy is
+  hidden, as before.
 - **No manifest, no hides**: with an absent or empty manifest nothing is
   hidden. Likewise, after an album is re-shared under a new link, a photo
   removed before the first `--apply` run on the new link is left visible.
