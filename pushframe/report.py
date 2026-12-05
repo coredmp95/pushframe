@@ -362,12 +362,14 @@ _HEADER_SECRET_RE = re.compile(
     re.IGNORECASE)
 
 # Every other secret-looking name. A container value takes the rest of the
-# line with it.
+# line with it, and so does a quoted value with no closing quote (server
+# bodies are truncated, which can cut a token in the middle).
 _NAMED_SECRET_RE = re.compile(
     r"(?P<name>(?<![\w-])"
     r"(?:[\w-]*?(?:password|passwd|token|secret)[\w-]*|[\w-]*key(?![\w-]))"
     + _NAME_SEP
-    + r"(?:" + _QUOTED + r"""|[\[{(][^\n]*|[^\s,;&)}\]'"]+)""",
+    + r"(?:" + _QUOTED + r"""|[bru]{0,2}["'][^\n]*"""
+    + r"""|[\[{(][^\n]*|[^\s,;&)}\]'"]+)""",
     re.IGNORECASE)
 
 
