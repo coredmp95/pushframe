@@ -214,12 +214,13 @@ pushframe google-sync --all --apply --yes            # every pair, sorted
 ```
 
 `--all` runs every pair in sorted-name order with **one shared write
-budget** capping the total (the account-level mass-hide guard applies
-across the whole run). A failing pair is
-reported and never blocks the others; exit 1 if any pair failed. Mirror
-state is **per pair** (manifest under `~/.config/pushframe/pairs/<name>/`,
-cache under `~/.local/state/pushframe/pairs/<name>/cache/`) — two pairs
-never share dedupe memory.
+budget** capping the total across the whole run. The mass-hide guard is
+evaluated for each pair on its own, against that pair's plan and frame. A
+failing pair is reported and never blocks the others; exit 1 if any pair
+failed. In interactive `--pair`/`--all` runs, mirror state is **per pair**
+(manifest under `~/.config/pushframe/pairs/<name>/`, cache under
+`~/.local/state/pushframe/pairs/<name>/cache/`). Scheduled jobs do not use it
+(see below).
 
 ## Scheduling — systemd USER timers (no root)
 
@@ -233,7 +234,11 @@ pushframe schedule remove nightly
 album onto a frame** — with `--pair NAME` it resolves the named pair (album →
 frame) and executes `pushframe google-sync "<album>" --frame "<frame>" --apply
 --yes --scheduled` at every tick: the album is mirrored onto the frame, exactly
-as a manual run.
+as a manual single-album run. A scheduled job therefore uses the default
+manifest `~/.config/pushframe/google-manifest.json` and cache
+`~/.config/pushframe/google-cache/<album-id>/`, not the pair's state directory.
+An album stored as a `photos.app.goo.gl` short link is refused at
+`schedule add` (see [`google-album`](#google-album--inspect-a-shared-album)).
 
 Where does `NAME` come from? It is the label **you chose** when you created
 the pair (`pushframe config pair add <name> --album A --frame F`) — nothing
@@ -330,9 +335,15 @@ The levels, everywhere the same contract:
 
 | Level | Emails… |
 |---|---|
-| `--report DEBUG` | **every run**, full run output **plus the last 100 lines of the run's log file** — for when something is not quite right and you need precise traces |
+| `--report DEBUG` | **every run**, full run output **plus the last 100 lines of the run's log file**, secrets masked — for when something is not quite right and you need precise traces |
 | `--report INFO` | **every run**, the summary: plan counts, `Applied: …`, per-pair sections — knowing what happened (frames synced, photos, actions) |
 | `--report ERROR` | **only when a run failed or carries a potential problem** — precisely: any non-zero exit, `upload(s) FAILED` (partial uploads, retried next run), a `[FAILED]` pair in an `--all` report, `download(s) failed` (SAFE-04), the scheduled mass-hide `SKIPPED (--scheduled)`, the anti-abuse `google-sync stopped:`, an over-threshold plan actually applied (`⚠ …`), `Aborted: <error>` (a rate-limit abort — NOT the plain `Aborted.` of an operator declining a confirmation, which emails nothing), `WARNING: Google response format changed` (the wire-format watch saw Google change its answers), or `probable Google protocol change` (the same Google listing failure twice in a row) |
+
+Every report email, at every level, passes the subject, command, run output
+and log tail through the same masking as crash tracebacks (passwords, tokens,
+cookies, share-link keys, presigned-URL signatures); a part whose masking
+fails is replaced by `(<part> withheld: redaction failed)` and is never sent
+raw. The log files themselves stay on the machine unmasked.
 
 The subject names the outcome at a glance: `[pushframe] nightly: OK — Applied:
 111 uploaded, 2 hidden, 0 re-shown`, `[pushframe] nightly: FAILED — …reason…`,
@@ -963,10 +974,15 @@ usage: pushframe google-album [-h] [--list] [--verbose] [target]
 ```
 
 `--list` lists the account's shared albums (discovery aid). With a
-`target` (share URL, `AF1Qip…` id, or album name — the exact title wins,
-then a case-insensitive substring; ambiguity within a tier prints a
-numbered list and exits 2), enumerates every item with its exact
-disk weight. Read-only.
+`target` (full share link `https://photos.google.com/share/…`, `AF1Qip…` id,
+or album name — the exact title wins, then a case-insensitive substring;
+ambiguity within a tier prints a numbered list and exits 2), enumerates every
+item with its exact disk weight. Read-only.
+
+A `photos.app.goo.gl/…` short link is refused (exit 2) by `google-album`,
+single-album `google-sync` and `schedule add` (exit 1), because pushframe does
+not follow its redirect. Open it in a browser and use the address it lands on,
+or use the album name.
 
 Default output is a summary — item count, page/exhaustion state, and the
 total weight with min/max/avg:

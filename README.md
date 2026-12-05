@@ -294,7 +294,11 @@ and the next night is back to normal. To be *told* instead of noticing, add
 `--report ERROR` when installing the job (see the email-reports section of
 [`docs/CLI.md`](docs/CLI.md#email-run-reports--schedule-report--google-sync---report)).
 
-Then select and enumerate an album by name, share link, or id:
+Then select and enumerate an album by name, full share link
+(`https://photos.google.com/share/…`), or id. A `photos.app.goo.gl/…` short
+link is refused (exit 2) by `google-album`, single-album `google-sync` and
+`schedule add`, because pushframe does not follow its redirect: open it in a
+browser and use the address it lands on, or use the album name.
 
 ```bash
 # Discover the account's shared albums:
@@ -303,7 +307,7 @@ pushframe google-album --list
 # By name substring — ambiguity prints a numbered list and stops (exit 2):
 pushframe google-album "holidays"
 
-# By share link or album id — used exactly as given:
+# By full share link or album id — used exactly as given:
 pushframe google-album "https://photos.google.com/share/AF1Qip...?key=..."
 ```
 
@@ -429,13 +433,20 @@ pushframe config pair add family --album family --frame "Living Room"
 pushframe config pair list          # name → album → frame (+ state paths)
 pushframe config pair remove family
 
-pushframe google-sync "Album X" --pair family --apply --yes   # run one pair
-pushframe google-sync "Album X" --all --apply --yes           # run every pair
+pushframe google-sync --pair family --apply --yes   # run one pair
+pushframe google-sync --all --apply --yes           # run every pair
 ```
 
 `--all` runs every pair in sorted-name order; a failing pair is reported and
-never blocks the others (exit 1 if any pair failed). Mirror state is **per
-pair** — two pairs never share dedupe memory.
+never blocks the others (exit 1 if any pair failed). Interactive
+`--pair`/`--all` runs keep their state **per pair** (manifest under
+`~/.config/pushframe/pairs/<name>/`, cache under
+`~/.local/state/pushframe/pairs/<name>/cache/`). A `schedule add --pair` job is
+installed as `google-sync "<album>" --frame "<frame>"`, so like any
+single-album run it uses the shared default manifest
+`~/.config/pushframe/google-manifest.json` and cache
+`~/.config/pushframe/google-cache/<album-id>/`. A run hides only what its own
+manifest tracks (see [`docs/INTERNALS.md`](docs/INTERNALS.md)).
 
 #### Headless servers (google-link without a screen)
 
@@ -601,8 +612,9 @@ failing pair never blocks the others (exit 1 if any failed).
 **Pacing stays account-wide.** Every write — `--all`, separate jobs,
 whatever — draws from the same persisted per-account write budget, so five
 pairs do not mean five times the request rate. Scheduling one job per pair
-is fine: they share the same budget, and each job keeps its own
-`<job>.log`.
+is fine: the jobs share the same budget and the default manifest and cache
+(not the per-pair state of interactive `--pair`/`--all` runs), and each job
+keeps its own `<job>.log`.
 
 **The one combination to avoid: two mirroring sources on the same frame.**
 A `sync` directory or a `google-sync --strict-mirror` hides everything on the

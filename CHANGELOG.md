@@ -41,6 +41,20 @@ rewrites the unit. Upgrading by itself triggers no new hide, upload or
 download. Phone photos that earlier runs already hid stay hidden; re-show them
 in the Aura app.
 
+### Fixed
+
+- Report emails are masked in every part, at every level: subject, command, run
+  output and log tail. The DEBUG log tail used to carry session cookie values,
+  and the command and run output used to carry full share-link keys. A part
+  whose masking fails is withheld, never sent raw. The log files on disk are
+  unchanged.
+- A `photos.app.goo.gl` short link is refused with a remedy by `google-album`
+  and single-album `google-sync` (exit 2) and by `schedule add` (exit 1),
+  instead of failing later with an unreadable message. `--pair`/`--all` runs are
+  unchanged.
+- Documentation: scheduled `--pair` jobs use the default manifest and cache, not
+  per-pair state; the `--all` mass-hide guard applies to each pair on its own.
+
 ## [5.1.41] - 2026-12-04
 
 ### Fixed
