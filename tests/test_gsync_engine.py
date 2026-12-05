@@ -531,3 +531,36 @@ def test_format_plan_report_has_no_left_visible_line_without_such_photos():
     bare = SimpleNamespace(to_upload=[], to_reshow=[], to_delete=[],
                            unchanged=0, already_hidden=0)
     assert "Left visible" not in format_plan_report(bare, [], None)
+
+
+def _noop_plan(*, unmanaged: int = 0, untracked: int = 0):
+    return SimpleNamespace(unchanged=3, already_hidden=1,
+                           unmanaged_visible=[object()] * unmanaged,
+                           untracked_visible=[object()] * untracked)
+
+
+def test_noop_message_clean_plan_is_unchanged():
+    assert format_noop_message(_noop_plan()) == (
+        "Nothing to do \u2014 the frame already mirrors the album "
+        "(3 unchanged, 1 already hidden).")
+
+
+def test_noop_message_counts_photos_left_visible():
+    from pushframe import report as report_mod
+    msg = format_noop_message(_noop_plan(untracked=7))
+    assert msg == (
+        "Nothing to do for the album (3 unchanged, 1 already hidden) \u2014 "
+        "7 other visible photo(s) on the frame were not sent from this album "
+        "by pushframe and are left as they are.")
+    assert "already mirrors the album" not in msg
+    assert report_mod.should_send("ERROR", 0, msg) is False
+
+
+def test_noop_message_with_unmanaged_and_left_visible_names_both():
+    msg = format_noop_message(_noop_plan(unmanaged=2, untracked=5))
+    assert msg.startswith(format_noop_message(_noop_plan(unmanaged=2)))
+    assert "NOT managed by the mirror" in msg
+    assert msg.endswith(
+        " 5 other visible photo(s) were not sent from this album by pushframe "
+        "and are left as they are.")
+    assert "already mirrors the album" not in msg

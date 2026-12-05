@@ -144,3 +144,32 @@ def test_tracked_md5s_falsy_token_tracks_nothing(token):
 
 def test_tracked_md5s_empty_manifest_tracks_nothing():
     assert GoogleManifest().tracked_md5s("TOKEN-A") == set()
+
+
+def test_restamp_album_relinks_only_listed_ids_with_another_token(tmp_path):
+    m = GoogleManifest()
+    m.add("FAKEID001", md5_hash="aQ==", size_bytes=1, album_share_token="OLD")
+    m.add("FAKEID002", md5_hash="bQ==", size_bytes=2, album_share_token="NEW")
+    m.add("FAKEID003", md5_hash="cQ==", size_bytes=3, album_share_token="OLD")
+    before = {k: dict(v) for k, v in m.entries.items()}
+
+    ids = {"FAKEID001", "FAKEID002", "FAKEID-without-entry"}
+    assert m.restamp_album(ids, "NEW") == 1
+    assert m.entries["FAKEID001"] == {**before["FAKEID001"],
+                                      "album_share_token": "NEW"}
+    assert m.entries["FAKEID002"] == before["FAKEID002"]
+    assert m.entries["FAKEID003"] == before["FAKEID003"]  # id not listed
+    assert set(m.entries) == set(before)
+    assert m.restamp_album(ids, "NEW") == 0
+
+    path = tmp_path / "manifest.json"
+    m.save(path)
+    assert GoogleManifest.load(path).entries == m.entries  # shape still closed
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_restamp_album_falsy_token_is_a_noop(token):
+    m = GoogleManifest()
+    m.add("FAKEID001", md5_hash="aQ==", size_bytes=1, album_share_token="OLD")
+    assert m.restamp_album({"FAKEID001"}, token) == 0
+    assert m.entries["FAKEID001"]["album_share_token"] == "OLD"

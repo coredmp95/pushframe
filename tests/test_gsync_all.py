@@ -318,3 +318,33 @@ def test_pair_run_keeps_wire_state_in_the_pair_dir(tmp_path, cfg_path):
     assert (root / "pairs" / "cadre-venus" / "google-wire.json").exists()
     assert not list((root / "google-wire").glob("album-*.json")) \
         if (root / "google-wire").exists() else True
+
+
+# --- quick-261205-90i: --strict-mirror reaches every pair ---------------------
+
+@pytest.mark.parametrize("strict", [True, False])
+@pytest.mark.parametrize("mode", ["pair", "all"])
+def test_strict_mirror_is_forwarded_to_every_pair(
+        tmp_path, cfg_path, monkeypatch, mode, strict):
+    from tests.test_gsync_execute import ALBUM_ID
+    from pushframe import gsync
+
+    _pair("a-first", "Cadre", "Frame A")
+    _pair("b-second", "Cadre", "Frame B")
+    seen = []
+    real_plan = gsync.run_google_sync_plan
+
+    def recording(*args, **kwargs):
+        seen.append(kwargs)
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(gsync, "run_google_sync_plan", recording)
+    selector = ({"pair": "a-first"} if mode == "pair" else {"run_all": True})
+    kwargs = {"strict_mirror": True} if strict else {}
+    rc = gsync.run_google_sync("Cadre", "--all",
+                               session=_google_session(_GoogleRouter()),
+                               aura=_TwoFrameAura(), **selector, **kwargs)
+    assert rc == 0
+    assert len(seen) == (1 if mode == "pair" else 2)
+    assert [k["strict_mirror"] for k in seen] == [strict] * len(seen)
+    assert [k["album_share_token"] for k in seen] == [ALBUM_ID] * len(seen)

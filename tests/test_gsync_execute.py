@@ -1107,3 +1107,170 @@ def test_cli_strict_mirror_flag_reaches_run_google_sync(
     monkeypatch.setattr("pushframe.gsync.run_google_sync", fake_run)
     assert main(["google-sync", "Cadre", "--frame", "Fabrice", *extra]) == 0
     assert seen["strict_mirror"] is expected
+
+
+OLD_ALBUM_ID = "AF1QipOLDalbum0" + "0" * 30 + "1"
+
+
+def _no_prompt(*a, **k):
+    raise AssertionError("this run must not prompt")
+
+
+def _forbid_execute_plan(monkeypatch):
+    import pushframe.sync as sync_mod
+
+    def boom(*a, **k):
+        raise AssertionError("execute_plan must not run on a no-op plan")
+
+    monkeypatch.setattr(sync_mod, "execute_plan", boom)
+
+
+def _scoped_sync(tmp_path, aura, listing_ns, **kw):
+    router = _photo_router(listing_ns)
+    rc = run_google_sync("Cadre", "Fabrice", session=_google_session(router),
+                         aura=aura, s3_client=_FakeS3(), sqs_client=_FakeSQS(),
+                         cache_dir=tmp_path / "cache",
+                         manifest_path=tmp_path / "manifest.json", **kw)
+    return rc, router
+
+
+def _writes(aura):
+    return aura.batch_calls + aura.select_calls + aura.exclude_calls
+
+
+def test_safe02_default_absent_manifest_hides_nothing(
+        tmp_path, capsys, monkeypatch):
+    _forbid_execute_plan(monkeypatch)
+    aura = _FakeAura(_photo_assets(range(1, 11)))
+    rc, _ = _scoped_sync(tmp_path, aura, (1,), apply=True, yes=False,
+                  is_interactive=True, input_fn=_no_prompt)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "0 to hide" in out
+    assert "mass-hide" not in out
+    assert "Nothing to do" in out
+    assert "Left visible: 9 photo(s)" in out
+    assert "9 other visible photo(s)" in out
+    assert aura.exclude_calls == []
+
+
+def test_safe02_default_counts_tracked_removals_and_scheduled_skips(
+        tmp_path, capsys):
+    _seed_manifest(tmp_path / "manifest.json", range(1, 11))
+    aura = _FakeAura(_photo_assets(range(1, 11)))
+    rc, _ = _scoped_sync(tmp_path, aura, (1,), apply=True, yes=True, scheduled=True)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "9 of 10" in out and "mass-hide safety threshold" in out
+    assert "SKIPPED (--scheduled)" in out
+    assert aura.exclude_calls == []
+
+
+def test_safe02_numerator_is_the_scoped_removal_count(tmp_path, capsys):
+    """2 tracked removals + 7 untracked photos on a 10-photo frame: the gate
+    sees 2 of 10 (at the 20% limit, not over), not 9 of 10."""
+    _seed_manifest(tmp_path / "manifest.json", (1, 2, 3))
+    phones = [_phone_asset(f"phone-{i}") for i in range(7)]
+    aura = _FakeAura(_photo_assets((1, 2, 3)) + phones)
+    rc, _ = _scoped_sync(tmp_path, aura, (1,), apply=True, yes=True, scheduled=True,
+                  threshold=0.2)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "mass-hide" not in out and "SKIPPED" not in out
+    assert "applying 2 item(s)" in out
+    assert "Applied: 0 uploaded, 2 hidden, 0 re-shown" in out
+    assert _hidden_ids(aura) == ["frame-2", "frame-3"]
+
+
+def test_upgraded_steady_state_writes_and_downloads_nothing(
+        tmp_path, capsys, monkeypatch):
+    """The deployed shape after strict runs: removed album items and phone
+    photos already hidden. The new default plans nothing and re-shows
+    nothing."""
+    mpath = tmp_path / "manifest.json"
+    _seed_manifest(mpath, range(1, 8))
+    before = {k: v["md5_hash"] for k, v in _entries(mpath).items()}
+    assets = (_photo_assets(range(1, 6))
+              + _photo_assets((6, 7), selected=False)
+              + [_phone_asset("phone-8", selected=False),
+                 _phone_asset("phone-9", selected=False),
+                 _phone_asset("phone-10")])
+    aura = _FakeAura(assets)
+    _forbid_execute_plan(monkeypatch)
+    rc, router = _scoped_sync(tmp_path, aura, range(1, 6), apply=True, yes=True,
+                       input_fn=_no_prompt)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert router.download_requests == []
+    assert _writes(aura) == []
+    assert ("Plan: 0 to upload, 0 to re-show, 5 unchanged, 0 to hide, "
+            "4 already hidden") in out
+    assert "Left visible: 1 photo(s)" in out
+    assert "Nothing to do" in out
+    assert "re-linked" not in out
+    assert {k: v["md5_hash"] for k, v in _entries(mpath).items()} == before
+
+
+def test_reshared_album_leaves_stale_photo_visible_and_relinks_listed(
+        tmp_path, capsys):
+    from pushframe import report as report_mod
+    mpath = tmp_path / "manifest.json"
+    _seed_manifest(mpath, range(1, 5), token=OLD_ALBUM_ID)
+    aura = _FakeAura(_photo_assets(range(1, 5)))
+
+    # a dry run never re-links
+    snapshot = mpath.read_bytes()
+    rc, _ = _scoped_sync(tmp_path, aura, (1, 2, 3), threshold=1.0)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "re-linked" not in out
+    assert mpath.read_bytes() == snapshot
+
+    rc, _ = _scoped_sync(tmp_path, aura, (1, 2, 3), apply=True, yes=True,
+                  threshold=1.0)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "0 to hide" in out
+    assert "Left visible: 1 photo(s)" in out
+    assert "Manifest: 3 entries re-linked" in out
+    assert OLD_ALBUM_ID not in out and ALBUM_ID not in out
+    assert report_mod.should_send("ERROR", 0, out) is False
+    assert aura.exclude_calls == []
+    tokens = {k: v["album_share_token"] for k, v in _entries(mpath).items()}
+    assert tokens == {_gid(1): ALBUM_ID, _gid(2): ALBUM_ID,
+                      _gid(3): ALBUM_ID, _gid(4): OLD_ALBUM_ID}
+
+    rc, _ = _scoped_sync(tmp_path, aura, (1, 2), apply=True, yes=True, threshold=1.0)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert _hidden_ids(aura) == ["frame-3"]
+    assert "Left visible: 1 photo(s)" in out  # frame-4 stays
+    assert "re-linked" not in out
+
+
+def test_restamp_after_apply_not_after_an_aborted_one(tmp_path, capsys):
+    """The post-apply persistence site re-links too; a declined confirmation
+    leaves the manifest bytes alone."""
+    mpath = tmp_path / "manifest.json"
+    from pushframe.google.manifest import GoogleManifest
+    _seed_manifest(mpath, (2, 3))
+    m = GoogleManifest.load(mpath)
+    m.add(_gid(1), md5_hash=get_md5(_photo(1)), size_bytes=len(_photo(1)),
+          album_share_token=OLD_ALBUM_ID)
+    m.save(mpath)
+    aura = _FakeAura(_photo_assets((1, 2, 3)))
+
+    snapshot = mpath.read_bytes()
+    rc, _ = _scoped_sync(tmp_path, aura, (1, 2), apply=True, yes=False,
+                  is_interactive=True, input_fn=lambda *_: "n", threshold=1.0)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Aborted." in out and "re-linked" not in out
+    assert mpath.read_bytes() == snapshot
+
+    rc, _ = _scoped_sync(tmp_path, aura, (1, 2), apply=True, yes=True, threshold=1.0)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Applied: 0 uploaded, 1 hidden, 0 re-shown" in out
+    assert "Manifest: 1 entry re-linked" in out
+    assert _entries(mpath)[_gid(1)]["album_share_token"] == ALBUM_ID
