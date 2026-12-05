@@ -2,7 +2,7 @@
 
 The plan-computing half is pure by construction (CSE-05, the structural
 dry-run rule): `build_demand`, `run_google_sync_plan`,
-`format_plan_report` and `format_noop_message` contain no mutating call and no I/O — everything they
+`format_plan_report`, `format_relink_line` and `format_noop_message` contain no mutating call and no I/O — everything they
 need (listing, manifest, staged outcome, frame assets) is passed in.
 
 The mutating half (`run_google_sync`) composes those with v2.0's
@@ -372,17 +372,38 @@ def format_noop_message(plan) -> str:
 
     Pure. When visible hashless frame assets exist (`unmanaged_visible`) the
     mirror cannot vouch for them, so the message must not claim the frame
-    already mirrors the album. 'Nothing to do' stays the leading phrase —
-    report.py keys the 'OK — nothing to do' subject off it.
+    already mirrors the album. The same holds for photos left visible
+    because pushframe does not track them for this album
+    (`untracked_visible`): they are counted instead. 'Nothing to do' stays
+    the leading phrase — report.py keys the 'OK — nothing to do' subject off
+    it.
     """
     unmanaged = getattr(plan, 'unmanaged_visible', None) or []
+    untracked = getattr(plan, 'untracked_visible', None) or []
     if not unmanaged:
-        return (f'Nothing to do \u2014 the frame already mirrors the album '
-                f'({plan.unchanged} unchanged, {plan.already_hidden} already hidden).')
-    return (f'Nothing to do for the mirror ({plan.unchanged} unchanged, '
-            f'{plan.already_hidden} already hidden) \u2014 but {len(unmanaged)} '
-            f'visible photo(s) on the frame have no content hash and are NOT '
-            f'managed by the mirror, so the frame is not an exact copy of the album.')
+        if not untracked:
+            return (f'Nothing to do \u2014 the frame already mirrors the album '
+                    f'({plan.unchanged} unchanged, {plan.already_hidden} already hidden).')
+        return (f'Nothing to do for the album ({plan.unchanged} unchanged, '
+                f'{plan.already_hidden} already hidden) \u2014 {len(untracked)} '
+                f'other visible photo(s) on the frame were not sent from this '
+                f'album by pushframe and are left as they are.')
+    message = (f'Nothing to do for the mirror ({plan.unchanged} unchanged, '
+               f'{plan.already_hidden} already hidden) \u2014 but {len(unmanaged)} '
+               f'visible photo(s) on the frame have no content hash and are NOT '
+               f'managed by the mirror, so the frame is not an exact copy of the album.')
+    if untracked:
+        message += (f' {len(untracked)} other visible photo(s) were not sent '
+                    f'from this album by pushframe and are left as they are.')
+    return message
+
+
+def format_relink_line(count: int) -> str:
+    """The count-only line for manifest entries re-linked to the current
+    share token. Pure."""
+    entries = "entry" if count == 1 else "entries"
+    return (f"Manifest: {count} {entries} re-linked to this album (recorded "
+            f"under another share token, e.g. before a re-share)")
 
 
 def _run_fingerprint(listing, album, albums) -> dict:
@@ -781,6 +802,12 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
                              size_bytes=s['size_bytes'],
                              album_share_token=album.album_id)
                 added += 1
+        # A re-shared album: still-listed entries follow the new token, so
+        # their later removal hides them again (--apply only).
+        relinked = manifest.restamp_album(
+            {item['id'] for item in listing.items}, album.album_id)
+        if relinked:
+            print(format_relink_line(relinked))
         if added or manifest.entries:
             manifest.save(manifest_path)
         pruned = prune_cache(cdir, set(manifest.entries))
@@ -798,6 +825,8 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
         return 1
 
     # SAFE-02: mass-hide gate — removals vs the frame's hash-bearing assets.
+    # The numerator is the album-scoped removal count (strict mirror: every
+    # not-demanded visible photo); the denominator is the same in both modes.
     hash_bearing = [a for a in frame_assets if a.md5_hash]
     effective_threshold = threshold if threshold is not None else _threshold()
     removal_count = len(plan.to_delete)
@@ -1017,6 +1046,12 @@ def run_google_sync(album_target: str, frame_arg: str, *, apply: bool = False,
                          size_bytes=s['size_bytes'],
                          album_share_token=album.album_id)
             added += 1
+    # Same re-link as the no-op path. The plan was computed before this, so it
+    # cannot change what this run hid.
+    relinked = manifest.restamp_album(
+        {item['id'] for item in listing.items}, album.album_id)
+    if relinked:
+        print(format_relink_line(relinked))
     if added or manifest.entries:
         manifest.save(manifest_path)
 

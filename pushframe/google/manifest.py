@@ -100,6 +100,20 @@ class GoogleManifest:
         return {e["md5_hash"] for e in self.entries.values()
                 if e["album_share_token"] == album_share_token}
 
+    def restamp_album(self, google_media_ids, album_share_token: str) -> int:
+        """Set `album_share_token` on the entries of these ids that carry a
+        different one; return how many changed. Never adds or removes an entry
+        or a key. A falsy token is a no-op."""
+        if not album_share_token:
+            return 0
+        count = 0
+        for google_media_id in google_media_ids:
+            entry = self.entries.get(google_media_id)
+            if entry is not None and entry["album_share_token"] != album_share_token:
+                entry["album_share_token"] = album_share_token
+                count += 1
+        return count
+
     def add(self, google_media_id: str, *, md5_hash: str, size_bytes: int,
             album_share_token: str, first_synced: str | None = None) -> None:
         self.entries[google_media_id] = {

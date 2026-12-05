@@ -232,7 +232,9 @@ def test_add_unknown_pair_named_error(unit_dir, cfg_path, monkeypatch, capsys):
 def test_scheduled_threshold_breach_skips_and_logs(tmp_path, capsys):
     """TMR-03: a scheduled run that would exceed SAFE-02's threshold must
     SKIP (return 0, log the reason) — never proceed silently, never fail
-    the unit with a traceback."""
+    the unit with a traceback. Strict mirror: the manifest is empty, so the
+    default scope would hide nothing (its gate is pinned in
+    tests/test_gsync_execute.py)."""
     from pushframe.gsync import run_google_sync
     from tests.test_gsync_execute import (
         _GoogleRouter, _google_session, _FakeAura, _FakeS3, _FakeSQS,
@@ -241,7 +243,7 @@ def test_scheduled_threshold_breach_skips_and_logs(tmp_path, capsys):
     router = _GoogleRouter(listing_ns=(1,))          # album holds 1 item
     aura = _FakeAura(_assets_for(10))                # frame has 10 → 9 hides
     rc = run_google_sync("Cadre", "Fabrice", apply=True, yes=True,
-                         scheduled=True,
+                         scheduled=True, strict_mirror=True,
                          session=_google_session(router), aura=aura,
                          s3_client=_FakeS3(), sqs_client=_FakeSQS(),
                          cache_dir=tmp_path / "cache",
